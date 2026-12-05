@@ -35,6 +35,9 @@ class PrimaryEdgeView(context: Context, private val vertical:Boolean, private va
     private var lastDraw=0L
     private var pending=false
     private var saver=false
+    private var mode=LightingMode.ADAPTIVE
+    private var idleColor=Color.WHITE
+    private var idleAllowed=true
     private var glowShader:Shader?=null
     private var shaderColor=0
     private var shaderW=0;private var shaderH=0
@@ -45,10 +48,15 @@ class PrimaryEdgeView(context: Context, private val vertical:Boolean, private va
         pending=true
         postDelayed(drawTick,(interval-(SystemClock.uptimeMillis()-lastDraw)).coerceAtLeast(0L))
     }
+    fun configureLighting(profile:LightingMode,rgb:Int,ambientAllowed:Boolean=true){
+        mode=profile;idleColor=rgb;idleAllowed=ambientAllowed
+        saver=power.isPowerSaveMode || mode==LightingMode.EFFICIENT
+        frame()
+    }
     fun show(value:Float, at:Float, rgb:Int, intensity:Float, speed:Float, text:String=""){
         animation?.cancel();animation=null
         amount=value.coerceIn(0f,1f);position=at.coerceIn(0f,1f);color=rgb
-        saver=power.isPowerSaveMode
+        saver=power.isPowerSaveMode || mode==LightingMode.EFFICIENT
         strength=intensity.coerceIn(0.05f,0.85f);energy=speed.coerceIn(0f,1f);label=text
         frame()
     }
@@ -80,7 +88,16 @@ class PrimaryEdgeView(context: Context, private val vertical:Boolean, private va
     }
     override fun onDraw(c:Canvas){
         super.onDraw(c)
-        if(strength<=0.001f)return
+        if(strength<=0.001f){
+            if(idleAllowed && mode==LightingMode.AMBIENT && !power.isPowerSaveMode){
+                paint.shader=null;paint.color=idleColor;paint.alpha=32
+                val t=density.coerceAtLeast(1f)
+                if(vertical)c.drawRect(width-t,0f,width.toFloat(),height.toFloat(),paint)
+                else if(bottom)c.drawRect(0f,height-t,width.toFloat(),height.toFloat(),paint)
+                else c.drawRect(0f,0f,width.toFloat(),t,paint)
+                paint.alpha=255
+            };return
+        }
         val a=(255*strength*(if(saver)0.5f else 1f)).toInt().coerceIn(0,255)
         val w=width.toFloat();val h=height.toFloat();val thickness=(2f+energy*2f)*density
         paint.shader=null;paint.color=color;paint.alpha=a
@@ -102,6 +119,14 @@ class PrimaryEdgeView(context: Context, private val vertical:Boolean, private va
                 c.drawRoundRect(0f,0f,x,thickness,thickness,thickness,paint)
                 paint.alpha=a/2;paint.shader=gradient(w,h);c.drawRoundRect((position*w-trail).coerceAtLeast(0f),0f,(position*w+trail).coerceAtMost(w),3*thickness,thickness,thickness,paint);paint.shader=null
             }
+        }
+        if(!vertical && !bottom && label.isNotEmpty()){
+            paint.shader=null;paint.color=0xff10151b.toInt();paint.alpha=(a*0.9f).toInt()
+            val half=(70*density).coerceAtMost(w/2)
+            c.drawRoundRect(w/2-half,5*density,w/2+half,h-2*density,8*density,8*density,paint)
+            paint.color=Color.WHITE;paint.alpha=(255*strength).toInt();paint.textSize=11*density
+            paint.textAlign=Paint.Align.CENTER
+            c.drawText(label,w/2,(h/2+5*density).coerceAtMost(h-3*density),paint)
         }
         paint.alpha=255
     }
