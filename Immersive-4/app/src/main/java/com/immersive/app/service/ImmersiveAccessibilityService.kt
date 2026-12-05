@@ -25,6 +25,8 @@ class ImmersiveAccessibilityService : AccessibilityService() {
     private lateinit var learner:EdgeLearning
     private val handler=Handler(Looper.getMainLooper())
     private val views=mutableListOf<PrimaryEdgeView>()
+    private val channels=mutableMapOf<PrimaryEdgeView,String>()
+    private val hideTop=Runnable { setNativeBar(true,false) }
     private var anchor:View?=null
     private var topView:PrimaryEdgeView?=null
     private var foreground=""
@@ -40,11 +42,14 @@ class ImmersiveAccessibilityService : AccessibilityService() {
     private val resume=Runnable { reconcile() }
     private val refresh=Runnable { detach();reconcile() }
     private val pulseEnd=Runnable { if(touches==0) topView?.retract() }
-    private val prefsListener=SharedPreferences.OnSharedPreferenceChangeListener { _,_->handler.removeCallbacks(refresh);handler.post(refresh) }
+    private val prefsListener=SharedPreferences.OnSharedPreferenceChangeListener { _,key->
+        if(key=="lighting_mode"){handler.post{applyLightingProfile()}}
+        else {handler.removeCallbacks(refresh);handler.post(refresh)}
+    }
     private val screen=object:BroadcastReceiver(){
         override fun onReceive(c:Context,i:Intent){
             when(i.action){Intent.ACTION_SCREEN_OFF->screenOn=false;Intent.ACTION_SCREEN_ON,Intent.ACTION_USER_PRESENT->screenOn=true}
-            inspectWindows();reconcile()
+            inspectWindows();reconcile();applyLightingProfile()
         }
     }
     override fun onServiceConnected(){
@@ -126,9 +131,30 @@ class ImmersiveAccessibilityService : AccessibilityService() {
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
             if(Build.VERSION.SDK_INT>=30)v.windowInsetsController?.apply{
                 systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsets.Type.systemBars())
+                hide(WindowInsets.Type.statusBars());hide(WindowInsets.Type.navigationBars())
             }
         }.onFailure{android.util.Log.w("Immersive","Fullscreen compatibility request unavailable",it)}
+    }
+    // Separate native requests are experimental: a different application's
+    // window may still own the actual system bars.
+    @Suppress("DEPRECATION")
+    private fun setNativeBar(top:Boolean,visible:Boolean){
+        if(!p.bool("independent_native_bars"))return
+        val v=anchor?:return
+        runCatching{
+            if(Build.VERSION.SDK_INT>=30){
+                val mask=if(top)WindowInsets.Type.statusBars() else WindowInsets.Type.navigationBars()
+                v.windowInsetsController?.let{if(visible)it.show(mask) else it.hide(mask)}
+            }else{
+                val bit=if(top)View.SYSTEM_UI_FLAG_FULLSCREEN else View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                v.systemUiVisibility=if(visible)v.systemUiVisibility and bit.inv() else v.systemUiVisibility or bit
+            }
+        }
+    }
+    private fun applyLightingProfile(){
+        if(!::p.isInitialized)return
+        val mode=LightingMode.read(p)
+        channels.forEach{(view,channel)->view.configureLighting(mode,rgb(channel),channel!="brightness" || p.bool("top_brightness",true))}
     }
     private fun attach(){
         try{
@@ -139,7 +165,7 @@ class ImmersiveAccessibilityService : AccessibilityService() {
             val avail=right-left;val tall=bottom-top
             if(avail<dp(120f)||tall<dp(160f)){attached=true;return}
             val bar=dp(26f)
-            if(p.bool("top_brightness",true)){
+            if(p.bool("top_brightness",true) || p.bool("top_notifications",true) || p.bool("corner_modes",true)){
                 topView=addEdge(avail,bar,left,top,false,false,"brightness")
             }else if(p.bool("notification_pulse")){
                 topView=addEdge(avail,bar,left,top,false,false,"brightness",false)
@@ -162,15 +188,16 @@ class ImmersiveAccessibilityService : AccessibilityService() {
         val v=PrimaryEdgeView(this,vertical,bottom)
         v.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         if(touch)v.setOnTouchListener(EdgeTouch(channel))
-        wm.addView(v,params(w,h,x,y,touch));views.add(v)
+        wm.addView(v,params(w,h,x,y,touch));views.add(v);channels[v]=channel
+        v.configureLighting(LightingMode.read(p),rgb(channel),touch)
         return v
     }
     private fun detach(){
-        handler.removeCallbacks(pulseEnd);touches=0
+        handler.removeCallbacks(pulseEnd);handler.removeCallbacks(hideTop);touches=0
         views.asReversed().forEach{it.stop();runCatching{wm.removeViewImmediate(it)}}
-        views.clear();topView=null
+        views.clear();channels.clear();topView=null
         anchor?.let{v->
-            if(Build.VERSION.SDK_INT>=30)runCatching{v.windowInsetsController?.show(WindowInsets.Type.systemBars())}
+            if(Build.VERSION.SDK_INT>=30)runCatching{v.windowInsetsController?.apply{show(WindowInsets.Type.statusBars());show(WindowInsets.Type.navigationBars())}}
             runCatching{wm.removeViewImmediate(v)}
         };anchor=null;attached=false
     }
@@ -186,6 +213,23 @@ class ImmersiveAccessibilityService : AccessibilityService() {
         private var downX=0f;private var downY=0f;private var lastAxis=0f;private var lastTime=0L;private var startTime=0L
         private var start=0f;private var lastValue=-1;private var velocity=0f;private var distance=0f
         private var cancelled=false;private var engaged=false;private var learned=0.5f;private var lastWrite=0L
+        private var topIntent=TopIntent.PENDING
+        private var hold:Runnable?=null
+        private fun cancelHold(v:View){hold?.let{v.removeCallbacks(it)};hold=null}
+        private fun beginCornerHold(v:PrimaryEdgeView,forward:Boolean,at:Float){
+            val task=Runnable{
+                if(engaged && !cancelled && topIntent==TopIntent.PENDING && v.isAttachedToWindow && !blocked()){
+                    topIntent=TopIntent.MODE
+                    val current=LightingMode.read(p)
+                    val next=if(forward)current.next() else current.previous()
+                    p.set("lighting_mode",next.name)
+                    v.configureLighting(next,rgb(channel))
+                    v.show(start,at,rgb(channel),0.85f,0f,next.title)
+                    haptic(v)
+                }
+            }
+            hold=task;v.postDelayed(task,p.int("corner_hold",1000).coerceIn(700,2000).toLong())
+        }
         override fun onTouch(view:View,e:MotionEvent):Boolean{
             val v=view as PrimaryEdgeView
             val volume=channel=="volume";val brightness=channel=="brightness";val slider=volume||brightness
@@ -199,11 +243,32 @@ class ImmersiveAccessibilityService : AccessibilityService() {
                     learned=if(p.bool("smart_learning",true))learner.speed(channel) else 0.5f
                     lastValue=if(volume)audio.getStreamVolume(AudioManager.STREAM_MUSIC) else if(brightness)currentBrightness() else 0
                     start=if(volume)lastValue.toFloat()/volumeMax() else if(brightness)lastValue/255f else 1f
-                    v.show(start,at,rgb(channel),opacity(),0f,if(slider)"" else label(channel));haptic(v);return true
+                    topIntent=TopIntent.PENDING;cancelHold(v)
+                    v.show(start,at,rgb(channel),opacity(),0f,if(slider)"" else label(channel));haptic(v)
+                    if(brightness && p.bool("corner_modes",true)){
+                        val corner=min(dp(48f).toFloat(),v.width*0.2f)
+                        if(e.x<=corner || e.x>=v.width-corner)beginCornerHold(v,e.x>=v.width-corner,at)
+                    }
+                    if(!slider)setNativeBar(false,true)
+                    return true
                 }
-                MotionEvent.ACTION_POINTER_DOWN->{cancelled=true;v.retract();return true}
+                MotionEvent.ACTION_POINTER_DOWN->{cancelled=true;cancelHold(v);v.retract();return true}
                 MotionEvent.ACTION_MOVE->{
                     if(cancelled||!engaged)return true
+                    if(brightness){
+                        val dx=(e.rawX-downX)/density;val dy=(e.rawY-downY)/density
+                        val slop=max(5f,ViewConfiguration.get(this@ImmersiveAccessibilityService).scaledTouchSlop/density)
+                        if(hypot(dx,dy)>slop)cancelHold(v)
+                        if(topIntent==TopIntent.PENDING)
+                            topIntent=TopGesture.classify(dx,dy,slop,p.bool("top_brightness",true),p.bool("top_notifications",true))
+                        if(topIntent==TopIntent.NOTIFICATIONS){
+                            // Consume once and let native SystemUI own the shade.
+                            topIntent=TopIntent.CANCELLED;cancelled=true;v.retract()
+                            if(!blocked())performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                            return true
+                        }
+                        if(topIntent!=TopIntent.BRIGHTNESS)return true
+                    }
                     val dt=(e.eventTime-lastTime).coerceAtLeast(1);val dx=axis-lastAxis
                     velocity=velocity*0.7f+abs(dx/dt)*0.3f;distance+=abs(dx);lastAxis=axis;lastTime=e.eventTime
                     val glow=(velocity/(learned*2f+0.1f)).coerceIn(0f,1f)
@@ -223,15 +288,20 @@ class ImmersiveAccessibilityService : AccessibilityService() {
                     return true
                 }
                 MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{
+                    cancelHold(v)
+                    if(!slider)setNativeBar(false,false)
                     if(engaged){
                         touches=(touches-1).coerceAtLeast(0);engaged=false
                         if(e.actionMasked==MotionEvent.ACTION_UP && !cancelled && !blocked()){
-                            if(brightness && manualBrightness()){
+                            if(brightness && topIntent==TopIntent.PENDING && e.eventTime-startTime<350){
+                                setNativeBar(true,true);handler.removeCallbacks(hideTop);handler.postDelayed(hideTop,550)
+                            }
+                            if(brightness && topIntent==TopIntent.BRIGHTNESS && manualBrightness()){
                                 val delta=(e.rawX-downX)/density
                                 val n=((start+delta/(v.width/density).coerceAtLeast(80f)).coerceIn(0f,1f)*255).roundToInt().coerceAtLeast(1)
                                 if(n!=lastValue)runCatching{Settings.System.putInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,n)}
                             }
-                            if(slider && p.bool("smart_learning",true) && !powerSave() && distance>12f)
+                            if(slider && (!brightness || topIntent==TopIntent.BRIGHTNESS) && p.bool("smart_learning",true) && !powerSave() && LightingMode.read(p)!=LightingMode.EFFICIENT && distance>12f)
                                 learner.observe(channel,distance/(e.eventTime-startTime).coerceAtLeast(1))
                             if(!slider && hypot(e.rawX-downX,e.rawY-downY)<dp(24f) && e.eventTime-startTime<750)runShortcut(channel)
                         }
@@ -271,7 +341,7 @@ class ImmersiveAccessibilityService : AccessibilityService() {
     }
     fun notificationPulse(){
         handler.post{
-            if(!::p.isInitialized || touches>0 || (policyDecision() and OrchestrationEngine.PULSE)==0L)return@post
+            if(!::p.isInitialized || touches>0 || (policyDecision() and OrchestrationEngine.PULSE)==0L || LightingMode.read(p)==LightingMode.EFFICIENT)return@post
             val now=SystemClock.uptimeMillis();if(now-pulseAt<3000)return@post
             pulseAt=now;topView?.show(0.22f,0.12f,p.int("notification_color",0xff79c8ff.toInt()),opacity()*0.55f,0.25f)
             handler.removeCallbacks(pulseEnd);handler.postDelayed(pulseEnd,350)
