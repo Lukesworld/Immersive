@@ -4,7 +4,7 @@ android {
     compileSdk = 36
     defaultConfig { applicationId = "com.immersive.app"; minSdk = 29; targetSdk = 36; versionCode = 6; versionName = "5.0.0-super-dev" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    buildTypes { release { isMinifyEnabled = false } }
+    buildTypes { debug { applicationIdSuffix = ".superdebug" }; release { isMinifyEnabled = false } }
     val keyPath = System.getenv("IMMERSIVE_KEYSTORE")
     if (!keyPath.isNullOrBlank()) {
         signingConfigs.create("upload") {
