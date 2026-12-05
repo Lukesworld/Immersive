@@ -4,70 +4,103 @@ on:
     branches: [immersive-4-kotlin]
     paths:
       - 'Immersive-4/**'
-      - 'Immersive-4.0-Kotlin-Development.zip'
       - '.github/workflows/immersive-kotlin.yml'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: immersive-kotlin-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: Immersive-4
     steps:
       - uses: actions/checkout@v5
-      - name: Locate Kotlin source
-        id: source
-        shell: bash
+        with:
+          persist-credentials: false
+      - name: Validate source layout
         run: |
-          set -euo pipefail
-          if [[ -f Immersive-4.0-Kotlin-Development.zip ]]; then
-            mkdir -p "$RUNNER_TEMP/immersive"
-            unzip -q Immersive-4.0-Kotlin-Development.zip -d "$RUNNER_TEMP/immersive"
-            project="$RUNNER_TEMP/immersive/Immersive-4"
-          elif [[ -f Immersive-4/settings.gradle.kts ]]; then
-            project="$GITHUB_WORKSPACE/Immersive-4"
-          else
-            echo "::error::Upload Immersive-4.0-Kotlin-Development.zip or the extracted Immersive-4 directory to this branch to enable builds."
-            exit 1
-          fi
-          test -f "$project/settings.gradle.kts"
-          test -f "$project/app/build.gradle.kts"
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "project=$project" >> "$GITHUB_OUTPUT"
+          test -f settings.gradle.kts
+          test -f app/build.gradle.kts
+          test -f app/src/main/AndroidManifest.xml
+          mkdir -p "$RUNNER_TEMP/immersive-diagnostics"
       - uses: actions/setup-java@v5
-        if: steps.source.outputs.ready == 'true'
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install SDK 36
-        if: steps.source.outputs.ready == 'true'
+      - name: Provision Android SDK and accept licenses
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: '12266719'
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Verify Android toolchain
         run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
           command -v sdkmanager
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-      - uses: gradle/actions/setup-gradle@v4
-        if: steps.source.outputs.ready == 'true'
+          sdkmanager --version
+          test -s "$sdk/platforms/android-36/android.jar"
+          test -x "$sdk/build-tools/35.0.0/apksigner"
+          test -x "$sdk/build-tools/35.0.0/aapt2"
+          java -version
+          echo "SDK verified: $sdk"
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.13'
-      - name: Compile debug APK and unsigned release bundle
-        if: steps.source.outputs.ready == 'true'
-        working-directory: ${{ steps.source.outputs.project }}
-        run: gradle --no-daemon :app:assembleDebug :app:assembleRelease :app:bundleRelease
-      - name: Verify debug APK signature and package
-        if: steps.source.outputs.ready == 'true'
-        working-directory: ${{ steps.source.outputs.project }}
+      - name: Verify Gradle and resolve project
         run: |
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
-          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging app/build/outputs/apk/debug/app-debug.apk
-      - name: Android lint
-        if: steps.source.outputs.ready == 'true'
-        working-directory: ${{ steps.source.outputs.project }}
-        run: gradle --no-daemon :app:lintDebug
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.source.outputs.ready == 'true'
+          gradle --version
+          gradle --no-daemon --stacktrace --console=plain :app:tasks > "$RUNNER_TEMP/immersive-diagnostics/gradle-tasks.txt" 2>&1 || { cat "$RUNNER_TEMP/immersive-diagnostics/gradle-tasks.txt"; exit 1; }
+      - name: Compile debug APK
+        id: debug
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --console=plain :app:assembleDebug 2>&1 | tee "$RUNNER_TEMP/immersive-diagnostics/debug-build.log"
+      - name: Verify debug APK
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/immersive-diagnostics/apk-signature.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" | tee "$RUNNER_TEMP/immersive-diagnostics/apk-badging.txt"
+          grep -F "package: name='com.immersive.app'" "$RUNNER_TEMP/immersive-diagnostics/apk-badging.txt"
+          sha256sum "$apk" | tee "$RUNNER_TEMP/immersive-diagnostics/apk-sha256.txt"
+      - name: Upload verified test APK
+        uses: actions/upload-artifact@v6
         with:
-          name: immersive-4-build
-          path: |
-            ${{ steps.source.outputs.project }}/app/build/outputs/apk/**/*.apk
-            ${{ steps.source.outputs.project }}/app/build/outputs/bundle/**/*.aab
-            ${{ steps.source.outputs.project }}/app/build/reports/lint-results-debug.*
+          name: immersive-4-debug-apk
+          path: Immersive-4/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Build unsigned release APK and AAB
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --console=plain :app:assembleRelease :app:bundleRelease 2>&1 | tee "$RUNNER_TEMP/immersive-diagnostics/release-build.log"
+      - name: Upload unsigned release outputs
+        uses: actions/upload-artifact@v6
+        with:
+          name: immersive-4-unsigned-release
+          path: |
+            Immersive-4/app/build/outputs/apk/release/*.apk
+            Immersive-4/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+      - name: Run Android lint
+        run: |
+          set -o pipefail
+          gradle --no-daemon --stacktrace --console=plain :app:lintDebug 2>&1 | tee "$RUNNER_TEMP/immersive-diagnostics/lint.log"
+      - name: Preserve diagnostics
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: immersive-4-diagnostics
+          path: |
+            ${{ runner.temp }}/immersive-diagnostics/
+            Immersive-4/app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
