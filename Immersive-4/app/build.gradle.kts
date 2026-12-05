@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.immersive.app"
     compileSdk = 36
-    defaultConfig { applicationId = "com.immersive.app"; minSdk = 29; targetSdk = 36; versionCode = 7; versionName = "5.1.0-ux-dev" }
+    defaultConfig { applicationId = "com.immersive.app"; minSdk = 29; targetSdk = 36; versionCode = 8; versionName = "5.2.0-interaction-dev" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildTypes { debug { applicationIdSuffix = ".superdebug" }; release { isMinifyEnabled = false } }
     val keyPath = System.getenv("IMMERSIVE_KEYSTORE")
