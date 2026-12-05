@@ -117,7 +117,7 @@ class ImmersiveAccessibilityService : AccessibilityService() {
     // explicitly experimental, opt-in path. It cannot guarantee host-app insets.
     @Suppress("DEPRECATION")
     private fun attachFullscreenAnchor(){
-        if(!p.bool("compat_fullscreen"))return
+        if(!p.bool("compat_fullscreen",true))return
         val v=View(this)
         runCatching {
             wm.addView(v,params(0,0,0,0,false));anchor=v
