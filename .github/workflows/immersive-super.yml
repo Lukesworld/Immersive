@@ -1,8 +1,8 @@
-name: Immersive Super Kotlin-Go APK
+name: Immersive 5.1 UX Kotlin-Go APK
 
 on:
   push:
-    branches: [immersive-super]
+    branches: [immersive-5.1-ux]
     paths:
       - 'Immersive-4/**'
       - '.github/workflows/immersive-super.yml'
@@ -33,12 +33,14 @@ jobs:
         run: bash Immersive-4/scripts/build-super.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: Immersive-Super-APK
+          name: Immersive-5.1-UX-APK
           path: Immersive-4/build/super/Immersive-Super-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Immersive-Super-build-log
-          path: Immersive-4/build/super/*.txt
+          name: Immersive-5.1-UX-diagnostics
+          path: |
+            Immersive-4/build/super/*.txt
+            Immersive-4/build/super/build.log
           if-no-files-found: ignore
