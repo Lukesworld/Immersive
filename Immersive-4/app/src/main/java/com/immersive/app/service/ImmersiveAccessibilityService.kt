@@ -59,11 +59,24 @@ class ImmersiveAccessibilityService : AccessibilityService() {
         systemWindow=ws.any { it.isActive && it.type==AccessibilityWindowInfo.TYPE_SYSTEM }
         // Never query rootInActiveWindow, event text, or node contents.
     }
-    private fun blocked():Boolean {
-        if(!p.active || !screenOn || keyboard || systemWindow || (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) return true
-        if(foreground==packageName || foreground=="com.android.systemui" || foreground=="com.android.settings" || foreground.contains("permissioncontroller") || foreground.contains("packageinstaller")) return true
-        return p.str("excluded").split(',').map { it.trim() }.any { it.isNotEmpty() && it==foreground }
+    private fun policyDecision():Long {
+        val engine=OrchestrationEngine
+        var flags=0L
+        if(p.active) flags=flags or engine.ACTIVE
+        if(screenOn) flags=flags or engine.SCREEN_ON
+        if(keyboard) flags=flags or engine.KEYBOARD
+        if(systemWindow) flags=flags or engine.SYSTEM_WINDOW
+        if((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) flags=flags or engine.LOCKED
+        val restricted=foreground==packageName || foreground=="com.android.systemui" ||
+            foreground=="com.android.settings" || foreground.contains("permissioncontroller") ||
+            foreground.contains("packageinstaller") ||
+            p.str("excluded").split(',').any { it.trim().isNotEmpty() && it.trim()==foreground }
+        if(restricted) flags=flags or engine.EXCLUDED
+        if(p.bool("notification_pulse")) flags=flags or engine.NOTIFICATION_ENABLED
+        if((getSystemService(POWER_SERVICE) as PowerManager).isPowerSaveMode) flags=flags or engine.POWER_SAVE
+        return engine.evaluate(flags)
     }
+    private fun blocked():Boolean = (policyDecision() and OrchestrationEngine.OVERLAY)==0L
     private fun reconcile(force:Boolean=false) { if(blocked()) { detach(); return }; if(force) detach(); if(!attached) attach() }
     private data class Screen(val width:Int,val height:Int,val left:Int,val top:Int,val right:Int,val bottom:Int)
     private fun screenBounds():Screen {
@@ -108,7 +121,7 @@ class ImmersiveAccessibilityService : AccessibilityService() {
     private fun detach() { handler.removeCallbacks(clear); views.asReversed().forEach { runCatching { wm.removeViewImmediate(it) } }; views.clear(); art?.clearTransient(); art=null; attached=false }
     private fun flash(x:Float,y:Float,label:String="",level:Float=-1f) { art?.touch(x,y,label,level); handler.removeCallbacks(clear); handler.postDelayed(clear, p.int("fade",180).coerceIn(80,1500).toLong()) }
     fun notificationPulse() {
-        handler.post { if(!::p.isInitialized || !p.bool("notification_pulse") || blocked() || (getSystemService(POWER_SERVICE) as PowerManager).isPowerSaveMode) return@post
+        handler.post { if(!::p.isInitialized || (policyDecision() and OrchestrationEngine.PULSE)==0L) return@post
             val now=SystemClock.uptimeMillis(); if(now-pulseAt<1000) return@post; pulseAt=now; art?.pulse(); handler.removeCallbacks(clear); handler.postDelayed(clear,600) }
     }
     private inner class ZoneTouch(private val z:Zone): View.OnTouchListener {
@@ -135,10 +148,10 @@ class ImmersiveAccessibilityService : AccessibilityService() {
         if(a==Action.VOLUME) { val max=audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1); val value=audio.getStreamVolume(AudioManager.STREAM_MUSIC); flash(x,y,"MEDIA  $value / $max",value.toFloat()/max) }
         else { val value=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,128); flash(x,y,if(Settings.System.canWrite(this)) "BRIGHTNESS  ${value*100/255}%" else "Enable brightness access in settings",value/255f) }
     }
-    private fun adjust(a:Action,n:Int) { runCatching { if(a==Action.VOLUME) { val stream=AudioManager.STREAM_MUSIC; val old=audio.getStreamVolume(stream); val next=(old+n).coerceIn(0,audio.getStreamMaxVolume(stream)); if(next!=old) { audio.setStreamVolume(stream,next,0); haptic() } }
+    private fun adjust(a:Action,n:Int) { if(blocked()) return; runCatching { if(a==Action.VOLUME) { val stream=AudioManager.STREAM_MUSIC; val old=audio.getStreamVolume(stream); val next=(old+n).coerceIn(0,audio.getStreamMaxVolume(stream)); if(next!=old) { audio.setStreamVolume(stream,next,0); haptic() } }
         else if(Settings.System.canWrite(this)) { val mode=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS_MODE,0); if(mode==Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) { val old=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,128); Settings.System.putInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,(old+n*8).coerceIn(1,255)) } } } }
     private fun execute(a:Action,z:Zone,g:Gesture,x:Float,y:Float) {
-        if(a==Action.NONE)return
+        if(a==Action.NONE || blocked())return
         val ok=runCatching { when(a) {
             Action.BACK->performGlobalAction(GLOBAL_ACTION_BACK); Action.HOME->performGlobalAction(GLOBAL_ACTION_HOME); Action.RECENTS->performGlobalAction(GLOBAL_ACTION_RECENTS)
             Action.NOTIFICATIONS->performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); Action.QUICK_SETTINGS->performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS); Action.LOCK->performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN); Action.SCREENSHOT->performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
