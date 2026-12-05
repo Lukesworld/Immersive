@@ -2,14 +2,14 @@ name: Immersive Refine & Build
 
 on:
   push:
-    branches-ignore: [ "immersive-4-kotlin" ]
+    branches: [main]
   workflow_dispatch:
   repository_dispatch:
     types: [ ai-refinement-cycle ]
 
 jobs:
   refine-and-package:
-    if: github.ref_name != 'immersive-4-kotlin'
+    if: github.ref_name == 'main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Immersive
