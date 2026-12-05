@@ -2,20 +2,21 @@ name: Immersive Refine & Build
 
 on:
   push:
-    branches: [ "**" ]
+    branches-ignore: [ "immersive-4-kotlin" ]
   workflow_dispatch:
   repository_dispatch:
     types: [ ai-refinement-cycle ]
 
 jobs:
   refine-and-package:
+    if: github.ref_name != 'immersive-4-kotlin'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Immersive
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
