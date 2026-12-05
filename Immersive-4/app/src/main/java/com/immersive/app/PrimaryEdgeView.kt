@@ -6,7 +6,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.View
 import android.animation.ValueAnimator
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import kotlin.math.*
 
 /** Local, bounded online estimator: no polling, training jobs or event history. */
@@ -34,16 +34,21 @@ class PrimaryEdgeView(context: Context, private val vertical:Boolean, private va
     private var animation:ValueAnimator?=null
     private var lastDraw=0L
     private var pending=false
+    private var saver=false
+    private var glowShader:Shader?=null
+    private var shaderColor=0
+    private var shaderW=0;private var shaderH=0
     private val drawTick=Runnable { pending=false; lastDraw=SystemClock.uptimeMillis(); invalidate() }
     private fun frame(){
         if(pending)return
-        val interval=if(power.isPowerSaveMode) 33L else 16L
+        val interval=if(saver) 33L else 16L
         pending=true
         postDelayed(drawTick,(interval-(SystemClock.uptimeMillis()-lastDraw)).coerceAtLeast(0L))
     }
     fun show(value:Float, at:Float, rgb:Int, intensity:Float, speed:Float, text:String=""){
         animation?.cancel();animation=null
         amount=value.coerceIn(0f,1f);position=at.coerceIn(0f,1f);color=rgb
+        saver=power.isPowerSaveMode
         strength=intensity.coerceIn(0.05f,0.85f);energy=speed.coerceIn(0f,1f);label=text
         frame()
     }
@@ -52,18 +57,31 @@ class PrimaryEdgeView(context: Context, private val vertical:Boolean, private va
         if(strength<=0f)return
         val start=strength
         animation=ValueAnimator.ofFloat(1f,0f).apply {
-            duration=if(power.isPowerSaveMode) 80 else 120
-            interpolator=DecelerateInterpolator(2f)
-            addUpdateListener { strength=start*(it.animatedValue as Float); frame() }
+            duration=if(saver) 80 else 120
+            interpolator=LinearInterpolator()
+            addUpdateListener {
+                val t=1f-(it.animatedValue as Float)
+                val end=9f*exp(-8f)
+                val decay=((1f+8f*t)*exp(-8f*t)-end)/(1f-end)
+                strength=start*decay.coerceIn(0f,1f);frame()
+            }
             start()
         }
     }
     fun stop(){animation?.cancel();animation=null;removeCallbacks(drawTick);pending=false;strength=0f;invalidate()}
     override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
+    private fun gradient(w:Float,h:Float):Shader?{
+        if(glowShader==null || shaderColor!=color || shaderW!=width || shaderH!=height){
+            shaderColor=color;shaderW=width;shaderH=height
+            val transparent=color and 0x00ffffff
+            glowShader=if(vertical)LinearGradient(w,0f,(w-12*density).coerceAtLeast(0f),0f,color,transparent,Shader.TileMode.CLAMP)
+            else LinearGradient(0f,0f,0f,(12*density).coerceAtMost(h),color,transparent,Shader.TileMode.CLAMP)
+        };return glowShader
+    }
     override fun onDraw(c:Canvas){
         super.onDraw(c)
         if(strength<=0.001f)return
-        val a=(255*strength*(if(power.isPowerSaveMode)0.5f else 1f)).toInt().coerceIn(0,255)
+        val a=(255*strength*(if(saver)0.5f else 1f)).toInt().coerceIn(0,255)
         val w=width.toFloat();val h=height.toFloat();val thickness=(2f+energy*2f)*density
         paint.shader=null;paint.color=color;paint.alpha=a
         if(bottom){
@@ -78,11 +96,11 @@ class PrimaryEdgeView(context: Context, private val vertical:Boolean, private va
             if(vertical){
                 val y=h*(1f-amount)
                 c.drawRoundRect(w-thickness,y,w,h,thickness,thickness,paint)
-                paint.alpha=a/3; c.drawRoundRect(w-3*thickness,(position*h-trail).coerceAtLeast(0f),w,(position*h+trail).coerceAtMost(h),thickness,thickness,paint)
+                paint.alpha=a/2;paint.shader=gradient(w,h);c.drawRoundRect(w-3*thickness,(position*h-trail).coerceAtLeast(0f),w,(position*h+trail).coerceAtMost(h),thickness,thickness,paint);paint.shader=null
             } else {
                 val x=w*amount
                 c.drawRoundRect(0f,0f,x,thickness,thickness,thickness,paint)
-                paint.alpha=a/3;c.drawRoundRect((position*w-trail).coerceAtLeast(0f),0f,(position*w+trail).coerceAtMost(w),3*thickness,thickness,thickness,paint)
+                paint.alpha=a/2;paint.shader=gradient(w,h);c.drawRoundRect((position*w-trail).coerceAtLeast(0f),0f,(position*w+trail).coerceAtMost(w),3*thickness,thickness,thickness,paint);paint.shader=null
             }
         }
         paint.alpha=255
