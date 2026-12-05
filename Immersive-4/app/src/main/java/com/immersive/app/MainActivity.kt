@@ -17,8 +17,9 @@ import kotlin.math.roundToInt
 class MainActivity:Activity(){
     private lateinit var p:Prefs
     private lateinit var root:LinearLayout
-    private val bg=0xff10151b.toInt();private val panel=0xff1b252e.toInt()
-    private val fg=0xffedf5f4.toInt();private val muted=0xffa6b9c2.toInt();private val accent=0xff65e5c7.toInt()
+    private val expandedSections=mutableSetOf<String>()
+    private val bg=0xff0b1414.toInt();private val panel=0xff142323.toInt()
+    private val fg=0xffedf5f4.toInt();private val muted=0xffa7b9b5.toInt();private val accent=0xff35d2a0.toInt()
     private fun dp(v:Int)=(v*resources.displayMetrics.density).roundToInt()
     override fun onCreate(b:Bundle?){super.onCreate(b);p=Prefs(this);render()}
     override fun onResume(){super.onResume();if(::p.isInitialized)render()}
@@ -31,6 +32,35 @@ class MainActivity:Activity(){
         it.background=shape(panel);it.setPadding(dp(16),dp(12),dp(16),dp(12))
         root.addView(it,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
         it.addView(text(title,19f,fg,true));it.addView(text(desc,14f,muted))
+    }
+    private fun detail(title:String,desc:String):LinearLayout{
+        val outer=column().apply{background=shape(panel);setPadding(dp(16),dp(10),dp(16),dp(10))}
+        root.addView(outer,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)})
+        val body=column()
+        var opened=expandedSections.contains(title)
+        val header=Button(this).apply{
+            text=title+"    "+(if(opened)"−" else "+");isAllCaps=false;gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(fg);textSize=18f;setTypeface(null,Typeface.BOLD)
+            backgroundTintList=ColorStateList.valueOf(panel);minHeight=dp(48)
+        }
+        outer.addView(header);outer.addView(text(desc,13f,muted));outer.addView(body)
+        body.visibility=if(opened)View.VISIBLE else View.GONE
+        header.setOnClickListener{
+            opened=!opened;if(opened)expandedSections.add(title) else expandedSections.remove(title)
+            header.text=title+"    "+(if(opened)"−" else "+")
+            body.visibility=if(opened)View.VISIBLE else View.GONE
+        }
+        return body
+    }
+    private fun modePicker(parent:LinearLayout){
+        val mode=LightingMode.read(p)
+        button(parent,"Lighting · "+mode.title){
+            val modes=LightingMode.entries
+            AlertDialog.Builder(this).setTitle("Lighting mode")
+                .setSingleChoiceItems(modes.map{it.title+" — "+it.description}.toTypedArray(),mode.ordinal){d,i->
+                    p.set("lighting_mode",modes[i].name);d.dismiss();render()
+                }.setNegativeButton("Cancel",null).show()
+        }
     }
     private fun button(parent:LinearLayout,label:String,action:()->Unit){
         parent.addView(Button(this).apply{text=label;isAllCaps=false;setTextColor(fg);backgroundTintList=ColorStateList.valueOf(0xff314550.toInt());minHeight=dp(48);setOnClickListener{action()}},LinearLayout.LayoutParams(-1,-2))
@@ -95,9 +125,34 @@ class MainActivity:Activity(){
     }
     private fun fullscreenPreview(){
         val dialog=Dialog(this,android.R.style.Theme_Material_NoActionBar)
-        val view=text("Fullscreen preview\nTap to return",24f,fg,true).apply{gravity=Gravity.CENTER;setBackgroundColor(bg);setOnClickListener{dialog.dismiss()}}
-        dialog.setContentView(view);dialog.show()
-        dialog.window?.let{w->w.setLayout(-1,-1);if(Build.VERSION.SDK_INT>=30){w.setDecorFitsSystemWindows(false);w.insetsController?.apply{systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE;hide(WindowInsets.Type.systemBars())}}else{@Suppress("DEPRECATION") w.decorView.systemUiVisibility=5894}}
+        val box=column().apply{gravity=Gravity.CENTER;setBackgroundColor(bg);setPadding(dp(32),dp(48),dp(32),dp(48))}
+        box.addView(text("Independent bars",24f,fg,true))
+        box.addView(text("This tests separate bar control in Immersive’s own window.",15f,muted))
+        fun setBars(top:Boolean,bottom:Boolean){
+            val w=dialog.window?:return
+            if(Build.VERSION.SDK_INT>=30){
+                w.insetsController?.apply{
+                    systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    if(top)show(WindowInsets.Type.statusBars()) else hide(WindowInsets.Type.statusBars())
+                    if(bottom)show(WindowInsets.Type.navigationBars()) else hide(WindowInsets.Type.navigationBars())
+                }
+            }else{
+                @Suppress("DEPRECATION")
+                var flags=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                if(!top)flags=flags or View.SYSTEM_UI_FLAG_FULLSCREEN
+                if(!bottom)flags=flags or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                @Suppress("DEPRECATION")
+                w.decorView.systemUiVisibility=flags
+            }
+        }
+        button(box,"Fullscreen"){setBars(false,false)}
+        button(box,"Status bar only"){setBars(true,false)}
+        button(box,"Navigation bar only"){setBars(false,true)}
+        button(box,"Restore both"){setBars(true,true)}
+        button(box,"Done"){dialog.dismiss()}
+        dialog.setContentView(box);dialog.show()
+        dialog.window?.let{w->w.setLayout(-1,-1);if(Build.VERSION.SDK_INT>=30)w.setDecorFitsSystemWindows(false)}
+        setBars(false,false)
     }
     private fun render(){
         val scroll=ScrollView(this);root=column();root.setBackgroundColor(bg);scroll.addView(root);setContentView(scroll)
@@ -110,25 +165,28 @@ class MainActivity:Activity(){
         val active=ImmersiveAccessibilityService.current!=null && p.active
         val h=card(if(active)"Immersive is active" else "Immersive is paused","Fullscreen first. Controls appear only when you interact.")
         button(h,if(active)"Pause Immersive" else "Enable Immersive"){if(active){p.set("enabled",false);render()}else if(ImmersiveAccessibilityService.current!=null && p.bool("consent")){p.set("enabled",true);render()}else consent()}
-        toggle(h,"Fullscreen compatibility mode (experimental)","compat_fullscreen",true)
-        h.addView(text("Attempts the original overlay-based bar hiding. Android may retain native bars in other apps.",12f,muted))
-        button(h,"Preview fullscreen"){fullscreenPreview()}
-        val v=card("Volume · right edge","Slide up or down. Starts at your current media volume.")
+        modePicker(h)
+        button(h,"Try independent bars"){fullscreenPreview()}
+        h.addView(text("Hold either top corner to change lighting. Slide across the top for brightness or down for notifications.",13f,muted))
+        val v=detail("Volume · right edge","Slide up or down. Starts at your current media volume.")
         toggle(v,"Enable right-edge volume","right_volume",true);slider(v,"Vertical position","volume_position",0,60,28);color(v,"Volume colour","color_volume",accent)
-        val b=card("Brightness · top edge","Slide left or right below the native notification gesture. Manual brightness and settings access required.")
-        toggle(b,"Enable top brightness","top_brightness",true);button(b,if(Settings.System.canWrite(this))"Brightness settings" else "Allow brightness control"){open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,Uri.parse("package:"+packageName)))}
+        val b=detail("Brightness · top edge","Slide left or right below the native notification gesture. Manual brightness and settings access required.")
+        toggle(b,"Enable top brightness","top_brightness",true);toggle(b,"Swipe down for notifications","top_notifications",true);button(b,if(Settings.System.canWrite(this))"Brightness settings" else "Allow brightness control"){open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,Uri.parse("package:"+packageName)))}
         button(b,"Display settings / adaptive brightness"){open(Intent(Settings.ACTION_DISPLAY_SETTINGS))};color(b,"Brightness colour","color_brightness",0xffe8ba69.toInt())
-        val nav=card("Navigation · bottom edge","Two coloured shortcuts. Touch to reveal, release to retract. Centre remains native.")
+        val nav=detail("Navigation · bottom edge","Two coloured shortcuts. Touch to reveal, release to retract. Centre remains native.")
         toggle(nav,"Enable bottom shortcuts","bottom_shortcuts",true)
         button(nav,"Left · "+p.str("shortcut_left_label","Home")){shortcut("left")};color(nav,"Left colour","color_left",0xff79aaff.toInt())
         button(nav,"Right · "+p.str("shortcut_right_label","Recents")){shortcut("right")};color(nav,"Right colour","color_right",0xffb59cff.toInt())
-        val light=card("Adaptive lighting","Local learning adjusts light-trail response to your gesture speed. No continuous animation.")
-        toggle(light,"Learn my gesture style","smart_learning",true);toggle(light,"Haptic feedback","haptics",true);slider(light,"Light intensity","edge_intensity",15,85,60)
+        val light=detail("Adaptive lighting","Local learning adjusts light-trail response to your gesture speed. No continuous animation.")
+        toggle(light,"Hold corners to switch modes","corner_modes",true);toggle(light,"Learn my gesture style","smart_learning",true);toggle(light,"Haptic feedback","haptics",true);slider(light,"Light intensity","edge_intensity",15,85,60)
         button(light,"Reset learned style"){getSharedPreferences("edge_learning",MODE_PRIVATE).edit().clear().apply();Toast.makeText(this,"Learning reset",Toast.LENGTH_SHORT).show()}
-        val n=card("Notifications","Optional, short top-edge pulse for non-silent notifications. Disabled by default and suppressed in battery saver.")
+        val n=detail("Notifications","Optional, short top-edge pulse for non-silent notifications. Disabled by default and suppressed in battery saver.")
         toggle(n,"Notification light","notification_pulse");button(n,"Manage notification access"){AlertDialog.Builder(this).setTitle("Notification permission").setMessage("Only notification arrival and basic metadata are used for a local pulse. No message content is read, stored or transmitted.").setNegativeButton("Cancel",null).setPositiveButton("Open settings"){_,_->open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}.show()}
         color(n,"Notification colour","notification_color",0xff79c8ff.toInt())
-        val privacy=card("Access and privacy","Offline. No background polling or analytics. Native Android gestures remain available.")
+        val privacy=detail("Access and privacy","Offline. No background polling or analytics. Native Android gestures remain available.")
+        toggle(privacy,"Fullscreen compatibility (experimental)","compat_fullscreen",true)
+        toggle(privacy,"Independent native bar requests (experimental)","independent_native_bars")
+        privacy.addView(text("Native system bars are controlled by Android. These settings require compatibility testing on your device.",12f,muted))
         button(privacy,"Accessibility settings"){open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}
         val ex=EditText(this).apply{hint="Excluded package IDs (optional)";setText(p.str("excluded"));setTextColor(fg);setHintTextColor(muted)};privacy.addView(ex)
         button(privacy,"Save exclusions"){p.set("excluded",ex.text.toString());Toast.makeText(this,"Saved",Toast.LENGTH_SHORT).show()}
