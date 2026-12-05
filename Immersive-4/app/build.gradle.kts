@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.immersive.app"
     compileSdk = 36
-    defaultConfig { applicationId = "com.immersive.app"; minSdk = 29; targetSdk = 36; versionCode = 5; versionName = "4.0.0-dev" }
+    defaultConfig { applicationId = "com.immersive.app"; minSdk = 29; targetSdk = 36; versionCode = 6; versionName = "5.0.0-super-dev" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildTypes { release { isMinifyEnabled = false } }
     val keyPath = System.getenv("IMMERSIVE_KEYSTORE")
@@ -15,3 +15,6 @@ android {
     }
 }
 kotlin { jvmToolchain(17) }
+
+// Build without the native AAR remains possible for diagnosing Android separately.
+dependencies { implementation(fileTree("libs") { include("immersive-policy.aar") }) }
