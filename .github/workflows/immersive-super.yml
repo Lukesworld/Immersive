@@ -1,0 +1,44 @@
+name: Immersive Super Kotlin-Go APK
+
+on:
+  push:
+    branches: [immersive-super]
+    paths:
+      - 'Immersive-4/**'
+      - '.github/workflows/immersive-super.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-super:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Compile and verify combined APK
+        env:
+          ACCEPT_ANDROID_LICENSES: '1'
+        run: bash Immersive-4/scripts/build-super.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Immersive-Super-APK
+          path: Immersive-4/build/super/Immersive-Super-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Immersive-Super-build-log
+          path: Immersive-4/build/super/*.txt
+          if-no-files-found: ignore
