@@ -141,6 +141,8 @@ class ImmersiveAccessibilityService : AccessibilityService() {
             val bar=dp(26f)
             if(p.bool("top_brightness",true)){
                 topView=addEdge(avail,bar,left,top,false,false,"brightness")
+            }else if(p.bool("notification_pulse")){
+                topView=addEdge(avail,bar,left,top,false,false,"brightness",false)
             }
             if(p.bool("right_volume",true)){
                 val h=(tall*0.36f).toInt().coerceAtLeast(dp(70f)).coerceAtMost(tall-bar)
@@ -156,11 +158,11 @@ class ImmersiveAccessibilityService : AccessibilityService() {
             attached=true
         }catch(e:Exception){detach();android.util.Log.w("Immersive","Edge overlay unavailable",e)}
     }
-    private fun addEdge(w:Int,h:Int,x:Int,y:Int,vertical:Boolean,bottom:Boolean,channel:String):PrimaryEdgeView{
+    private fun addEdge(w:Int,h:Int,x:Int,y:Int,vertical:Boolean,bottom:Boolean,channel:String,touch:Boolean=true):PrimaryEdgeView{
         val v=PrimaryEdgeView(this,vertical,bottom)
         v.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        v.setOnTouchListener(EdgeTouch(channel))
-        wm.addView(v,params(w,h,x,y,true));views.add(v)
+        if(touch)v.setOnTouchListener(EdgeTouch(channel))
+        wm.addView(v,params(w,h,x,y,touch));views.add(v)
         return v
     }
     private fun detach(){
@@ -176,14 +178,14 @@ class ImmersiveAccessibilityService : AccessibilityService() {
     private fun powerSave()=(getSystemService(POWER_SERVICE) as PowerManager).isPowerSaveMode
     private fun opacity()=p.int("edge_intensity",60).coerceIn(15,85)/100f
     private fun rgb(channel:String)=p.int("color_"+channel,when(channel){"brightness"->0xffe8ba69.toInt();"left"->0xff79aaff.toInt();"right"->0xffb59cff.toInt();else->p.color})
-    private fun brightness()=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,128).coerceIn(1,255)
+    private fun currentBrightness()=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,128).coerceIn(1,255)
     private fun manualBrightness()=Settings.System.canWrite(this) && Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS_MODE,0)==Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
     private fun volumeMax()=audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     private fun label(channel:String)=p.str("shortcut_"+channel+"_label",if(channel=="left")"Home" else "Recents")
     private inner class EdgeTouch(private val channel:String):View.OnTouchListener{
         private var downX=0f;private var downY=0f;private var lastAxis=0f;private var lastTime=0L;private var startTime=0L
         private var start=0f;private var lastValue=-1;private var velocity=0f;private var distance=0f
-        private var cancelled=false;private var engaged=false;private var learned=0.5f
+        private var cancelled=false;private var engaged=false;private var learned=0.5f;private var lastWrite=0L
         override fun onTouch(view:View,e:MotionEvent):Boolean{
             val v=view as PrimaryEdgeView
             val volume=channel=="volume";val brightness=channel=="brightness";val slider=volume||brightness
@@ -193,9 +195,9 @@ class ImmersiveAccessibilityService : AccessibilityService() {
                 MotionEvent.ACTION_DOWN->{
                     if(blocked())return false
                     handler.removeCallbacks(pulseEnd);touches++;engaged=true;cancelled=false
-                    downX=e.rawX;downY=e.rawY;startTime=e.eventTime;lastTime=e.eventTime;lastAxis=axis;velocity=0f;distance=0f
+                    downX=e.rawX;downY=e.rawY;startTime=e.eventTime;lastTime=e.eventTime;lastAxis=axis;velocity=0f;distance=0f;lastWrite=0L
                     learned=if(p.bool("smart_learning",true))learner.speed(channel) else 0.5f
-                    lastValue=if(volume)audio.getStreamVolume(AudioManager.STREAM_MUSIC) else if(brightness)brightness() else 0
+                    lastValue=if(volume)audio.getStreamVolume(AudioManager.STREAM_MUSIC) else if(brightness)currentBrightness() else 0
                     start=if(volume)lastValue.toFloat()/volumeMax() else if(brightness)lastValue/255f else 1f
                     v.show(start,at,rgb(channel),opacity(),0f,if(slider)"" else label(channel));haptic(v);return true
                 }
@@ -210,9 +212,10 @@ class ImmersiveAccessibilityService : AccessibilityService() {
                         val range=(if(volume)v.height else v.width)/density
                         val next=(start+delta/range.coerceAtLeast(80f)).coerceIn(0f,1f)
                         val n=if(volume)(next*volumeMax()).roundToInt() else (next*255).roundToInt().coerceAtLeast(1)
-                        if(n!=lastValue && !blocked()){
+                        if(n!=lastValue && (volume || e.eventTime-lastWrite>=25L) && !blocked()){
+                            lastWrite=e.eventTime
                             if(volume){runCatching{audio.setStreamVolume(AudioManager.STREAM_MUSIC,n,0)};lastValue=audio.getStreamVolume(AudioManager.STREAM_MUSIC)}
-                            else if(manualBrightness()){runCatching{Settings.System.putInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,n)};lastValue=brightness()}
+                            else if(manualBrightness()){runCatching{Settings.System.putInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,n)};lastValue=currentBrightness()}
                         }
                         val shown=if(volume)lastValue.toFloat()/volumeMax() else lastValue/255f
                         v.show(shown,at,rgb(channel),opacity(),glow)
@@ -223,6 +226,11 @@ class ImmersiveAccessibilityService : AccessibilityService() {
                     if(engaged){
                         touches=(touches-1).coerceAtLeast(0);engaged=false
                         if(e.actionMasked==MotionEvent.ACTION_UP && !cancelled && !blocked()){
+                            if(brightness && manualBrightness()){
+                                val delta=(e.rawX-downX)/density
+                                val n=((start+delta/(v.width/density).coerceAtLeast(80f)).coerceIn(0f,1f)*255).roundToInt().coerceAtLeast(1)
+                                if(n!=lastValue)runCatching{Settings.System.putInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,n)}
+                            }
                             if(slider && p.bool("smart_learning",true) && !powerSave() && distance>12f)
                                 learner.observe(channel,distance/(e.eventTime-startTime).coerceAtLeast(1))
                             if(!slider && hypot(e.rawX-downX,e.rawY-downY)<dp(24f) && e.eventTime-startTime<750)runShortcut(channel)
@@ -258,6 +266,7 @@ class ImmersiveAccessibilityService : AccessibilityService() {
                     if(c!=null)startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }
+            Unit
         }.onFailure{android.util.Log.w("Immersive","Shortcut unavailable",it)}
     }
     fun notificationPulse(){
