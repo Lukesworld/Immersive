@@ -39,7 +39,7 @@ class MainActivity:Activity(){
     }
     private fun home(){
         val c=card("Control centre",if(com.immersive.app.service.ImmersiveAccessibilityService.current!=null && p.active) "Edge engine enabled" else "Edge engine inactive")
-        button(c,"Enable / manage edge service"){consent()};toggle(c,"Edge controls enabled","enabled",false){if(p.bool("enabled")&&!p.bool("consent"))consent()};button(c,"Preview true fullscreen"){fullscreen()}
+        c.addView(text("Orchestration backend: "+OrchestrationEngine.backend,14f,muted));button(c,"Enable / manage edge service"){consent()};toggle(c,"Edge controls enabled","enabled",false){if(p.bool("enabled")&&!p.bool("consent"))consent()};button(c,"Preview true fullscreen"){fullscreen()}
         val preview=card("Perimeter preview","Static lighting and depth preview inside the app. Touch to preview reactive light.");val art=EdgeArt(this,p);preview.addView(art,LinearLayout.LayoutParams(-1,dp(200)));art.setBackgroundColor(0xff0b1014.toInt());art.setOnTouchListener{_,e->if(e.actionMasked==MotionEvent.ACTION_UP||e.actionMasked==MotionEvent.ACTION_CANCEL)art.clearTransient() else art.touch(e.x,e.y,"",-1f);true}
         val info=card("Native-first design","Fullscreen works in Immersive’s own window. Other apps retain control of their system bars. Edge overlays do not hide or replace Android navigation or security surfaces.");button(info,"Configure gesture zones"){page=1;render()};button(info,"Configure visual effects"){page=2;render()}
     }
