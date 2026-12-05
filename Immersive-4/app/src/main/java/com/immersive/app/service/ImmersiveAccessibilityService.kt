@@ -4,7 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.*
 import android.content.res.Configuration
+import android.content.pm.PackageManager
 import android.graphics.*
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.os.*
 import android.provider.Settings
@@ -16,156 +19,258 @@ import kotlin.math.*
 
 class ImmersiveAccessibilityService : AccessibilityService() {
     companion object { var current: ImmersiveAccessibilityService? = null; private set }
-    private lateinit var p: Prefs
-    private lateinit var wm: WindowManager
-    private lateinit var audio: AudioManager
-    private val handler = Handler(Looper.getMainLooper())
-    private val views = mutableListOf<View>()
-    private var art: EdgeArt? = null
-    private var foreground = ""
-    private var keyboard = false
-    private var systemWindow = false
-    private var attached = false
-    private var registered = false
-    private var pulseAt = 0L
-    private var screenOn = true
-    private val refresh = Runnable { reconcile(true) }
-    private val clear = Runnable { art?.fadeTransient() }
-    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> handler.removeCallbacks(refresh); handler.post(refresh) }
-    private val screen = object: BroadcastReceiver() { override fun onReceive(c:Context,i:Intent) { screenOn = i.action != Intent.ACTION_SCREEN_OFF; reconcile() } }
-    private val density get() = resources.displayMetrics.density
-    private fun dp(n:Float) = (n*density).roundToInt()
-    override fun onServiceConnected() {
-        super.onServiceConnected(); current = this
-        p=Prefs(this); wm=getSystemService(WINDOW_SERVICE) as WindowManager; audio=getSystemService(AUDIO_SERVICE) as AudioManager
+    private lateinit var p:Prefs
+    private lateinit var wm:WindowManager
+    private lateinit var audio:AudioManager
+    private lateinit var learner:EdgeLearning
+    private val handler=Handler(Looper.getMainLooper())
+    private val views=mutableListOf<PrimaryEdgeView>()
+    private var anchor:View?=null
+    private var topView:PrimaryEdgeView?=null
+    private var foreground=""
+    private var keyboard=false
+    private var systemWindow=false
+    private var attached=false
+    private var registered=false
+    private var screenOn=true
+    private var pulseAt=0L
+    private var touches=0
+    private val density get()=resources.displayMetrics.density
+    private fun dp(n:Float)=(n*density).roundToInt()
+    private val resume=Runnable { reconcile() }
+    private val refresh=Runnable { detach();reconcile() }
+    private val pulseEnd=Runnable { if(touches==0) topView?.retract() }
+    private val prefsListener=SharedPreferences.OnSharedPreferenceChangeListener { _,_->handler.removeCallbacks(refresh);handler.post(refresh) }
+    private val screen=object:BroadcastReceiver(){
+        override fun onReceive(c:Context,i:Intent){
+            when(i.action){Intent.ACTION_SCREEN_OFF->screenOn=false;Intent.ACTION_SCREEN_ON,Intent.ACTION_USER_PRESENT->screenOn=true}
+            inspectWindows();reconcile()
+        }
+    }
+    override fun onServiceConnected(){
+        super.onServiceConnected();current=this
+        p=Prefs(this);wm=getSystemService(WINDOW_SERVICE) as WindowManager
+        audio=getSystemService(AUDIO_SERVICE) as AudioManager;learner=EdgeLearning(this)
         screenOn=(getSystemService(POWER_SERVICE) as PowerManager).isInteractive
         p.data.registerOnSharedPreferenceChangeListener(prefsListener)
-        val f=IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) }
-        if(Build.VERSION.SDK_INT>=33) registerReceiver(screen,f,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(screen,f)
-        registered=true; inspectWindows(); reconcile()
+        val filter=IntentFilter().apply{addAction(Intent.ACTION_SCREEN_ON);addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_USER_PRESENT);addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)}
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(screen,filter,Context.RECEIVER_NOT_EXPORTED) else registerReceiver(screen,filter)
+        registered=true;inspectWindows();reconcile()
     }
-    override fun onAccessibilityEvent(e:AccessibilityEvent?) {
-        if(e==null || !::p.isInitialized) return
-        if(e.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+    override fun onAccessibilityEvent(e:AccessibilityEvent?){
+        if(e==null || !::p.isInitialized)return
+        if(e.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){
             val name=e.packageName?.toString().orEmpty()
-            if(name.isNotBlank() && name!=packageName) foreground=name
-            else if(name==packageName && e.className?.toString()=="com.immersive.app.MainActivity") foreground=name
+            if(name.isNotBlank() && name!=packageName)foreground=name
+            else if(name==packageName && e.className?.toString()=="com.immersive.app.MainActivity")foreground=name
         }
-        inspectWindows(); reconcile()
+        val wasKeyboard=keyboard
+        inspectWindows()
+        if(wasKeyboard && !keyboard){handler.removeCallbacks(resume);handler.postDelayed(resume,100)}
+        else reconcile()
     }
-    private fun inspectWindows() {
+    private fun inspectWindows(){
         val ws=runCatching { windows }.getOrDefault(emptyList())
-        keyboard=ws.any { it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-        systemWindow=ws.any { it.isActive && it.type==AccessibilityWindowInfo.TYPE_SYSTEM }
-        // Never query rootInActiveWindow, event text, or node contents.
+        keyboard=ws.any{it.type==AccessibilityWindowInfo.TYPE_INPUT_METHOD}
+        systemWindow=ws.any{it.isActive && it.type==AccessibilityWindowInfo.TYPE_SYSTEM}
+        // Only window metadata; never read nodes, typed text, or notification contents.
     }
-    private fun policyDecision():Long {
-        val engine=OrchestrationEngine
-        var flags=0L
-        if(p.active) flags=flags or engine.ACTIVE
-        if(screenOn) flags=flags or engine.SCREEN_ON
-        if(keyboard) flags=flags or engine.KEYBOARD
-        if(systemWindow) flags=flags or engine.SYSTEM_WINDOW
-        if((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) flags=flags or engine.LOCKED
-        val restricted=foreground==packageName || foreground=="com.android.systemui" ||
-            foreground=="com.android.settings" || foreground.contains("permissioncontroller") ||
-            foreground.contains("packageinstaller") ||
-            p.str("excluded").split(',').any { it.trim().isNotEmpty() && it.trim()==foreground }
-        if(restricted) flags=flags or engine.EXCLUDED
-        if(p.bool("notification_pulse")) flags=flags or engine.NOTIFICATION_ENABLED
-        if((getSystemService(POWER_SERVICE) as PowerManager).isPowerSaveMode) flags=flags or engine.POWER_SAVE
-        return engine.evaluate(flags)
+    private fun policyDecision():Long{
+        val e=OrchestrationEngine;var flags=0L
+        if(p.active)flags=flags or e.ACTIVE
+        if(screenOn)flags=flags or e.SCREEN_ON
+        if(keyboard)flags=flags or e.KEYBOARD
+        if(systemWindow)flags=flags or e.SYSTEM_WINDOW
+        if((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked)flags=flags or e.LOCKED
+        if(foreground==packageName || foreground=="com.android.systemui" || foreground=="com.android.settings" ||
+            foreground.contains("permissioncontroller") || foreground.contains("packageinstaller") ||
+            p.str("excluded").split(',').any{it.trim().isNotEmpty() && it.trim()==foreground})flags=flags or e.EXCLUDED
+        if(p.bool("notification_pulse"))flags=flags or e.NOTIFICATION_ENABLED
+        if((getSystemService(POWER_SERVICE) as PowerManager).isPowerSaveMode)flags=flags or e.POWER_SAVE
+        return e.evaluate(flags)
     }
-    private fun blocked():Boolean = (policyDecision() and OrchestrationEngine.OVERLAY)==0L
-    private fun reconcile(force:Boolean=false) { if(blocked()) { detach(); return }; if(force) detach(); if(!attached) attach() }
-    private data class Screen(val width:Int,val height:Int,val left:Int,val top:Int,val right:Int,val bottom:Int)
-    private fun screenBounds():Screen {
-        if(Build.VERSION.SDK_INT>=30) {
-            val m=wm.currentWindowMetrics; val b=m.bounds
-            val i=m.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.systemGestures())
-            return Screen(b.width(),b.height(),i.left,i.top,i.right,i.bottom)
+    private fun blocked()=(policyDecision() and OrchestrationEngine.OVERLAY)==0L
+    private fun reconcile(){
+        if(blocked()){handler.removeCallbacks(resume);detach();return}
+        if(!attached)attach()
+    }
+    private data class Bounds(val w:Int,val h:Int,val l:Int,val t:Int,val r:Int,val b:Int)
+    private fun bounds():Bounds{
+        if(Build.VERSION.SDK_INT>=30){
+            val m=wm.currentWindowMetrics;val b=m.bounds
+            // Preserve mandatory navigation, notification shade and cutout touch paths.
+            val i=m.windowInsets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.mandatorySystemGestures() or WindowInsets.Type.systemGestures())
+            return Bounds(b.width(),b.height(),i.left,i.top,i.right,i.bottom)
         }
-        @Suppress("DEPRECATION") val m=android.util.DisplayMetrics().also { wm.defaultDisplay.getRealMetrics(it) }
-        return Screen(m.widthPixels,m.heightPixels,dp(24f),dp(36f),dp(24f),dp(48f))
+        @Suppress("DEPRECATION") val m=android.util.DisplayMetrics().also{wm.defaultDisplay.getRealMetrics(it)}
+        return Bounds(m.widthPixels,m.heightPixels,dp(20f),dp(28f),dp(20f),dp(40f))
     }
-    private fun params(w:Int,h:Int,x:Int,y:Int,touch:Boolean):WindowManager.LayoutParams {
-        val flags=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or (if(touch) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-        return WindowManager.LayoutParams(w,h,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,flags,PixelFormat.TRANSLUCENT).apply {
-            gravity=Gravity.TOP or Gravity.LEFT; this.x=x; this.y=y
-            if(Build.VERSION.SDK_INT>=30) { setFitInsetsTypes(0); layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
-            else layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    private fun params(w:Int,h:Int,x:Int,y:Int,touch:Boolean)=WindowManager.LayoutParams(
+        w,h,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or (if(touch)0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),PixelFormat.TRANSLUCENT
+    ).apply{
+        gravity=Gravity.TOP or Gravity.LEFT;this.x=x;this.y=y
+        if(Build.VERSION.SDK_INT>=30){setFitInsetsTypes(0);layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS}
+    }
+    // Recreate the historical zero-size accessibility overlay technique as an
+    // explicitly experimental, opt-in path. It cannot guarantee host-app insets.
+    @Suppress("DEPRECATION")
+    private fun attachFullscreenAnchor(){
+        if(!p.bool("compat_fullscreen"))return
+        val v=View(this)
+        runCatching {
+            wm.addView(v,params(0,0,0,0,false));anchor=v
+            v.systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            if(Build.VERSION.SDK_INT>=30)v.windowInsetsController?.apply{
+                systemBarsBehavior=WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsets.Type.systemBars())
+            }
+        }.onFailure{android.util.Log.w("Immersive","Fullscreen compatibility request unavailable",it)}
+    }
+    private fun attach(){
+        try{
+            attachFullscreenAnchor()
+            val s=bounds()
+            val left=max(s.l,dp(4f));val right=s.w-max(s.r,dp(4f))
+            val top=max(s.t,dp(2f));val bottom=s.h-max(s.b,dp(2f))
+            val avail=right-left;val tall=bottom-top
+            if(avail<dp(120f)||tall<dp(160f)){attached=true;return}
+            val bar=dp(26f)
+            if(p.bool("top_brightness",true)){
+                topView=addEdge(avail,bar,left,top,false,false,"brightness")
+            }
+            if(p.bool("right_volume",true)){
+                val h=(tall*0.36f).toInt().coerceAtLeast(dp(70f)).coerceAtMost(tall-bar)
+                val y=(top+(tall*p.int("volume_position",28).coerceIn(0,60)/100f).toInt()).coerceIn(top+bar,bottom-h)
+                addEdge(dp(24f),h,right-dp(24f),y,true,false,"volume")
+            }
+            if(p.bool("bottom_shortcuts",true)){
+                // 32% + 36% native center + 32%, inside safe gesture insets.
+                val segment=(avail*0.32f).toInt()
+                addEdge(segment,dp(40f),left,bottom-dp(40f),false,true,"left")
+                addEdge(segment,dp(40f),right-segment,bottom-dp(40f),false,true,"right")
+            }
+            attached=true
+        }catch(e:Exception){detach();android.util.Log.w("Immersive","Edge overlay unavailable",e)}
+    }
+    private fun addEdge(w:Int,h:Int,x:Int,y:Int,vertical:Boolean,bottom:Boolean,channel:String):PrimaryEdgeView{
+        val v=PrimaryEdgeView(this,vertical,bottom)
+        v.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        v.setOnTouchListener(EdgeTouch(channel))
+        wm.addView(v,params(w,h,x,y,true));views.add(v)
+        return v
+    }
+    private fun detach(){
+        handler.removeCallbacks(pulseEnd);touches=0
+        views.asReversed().forEach{it.stop();runCatching{wm.removeViewImmediate(it)}}
+        views.clear();topView=null
+        anchor?.let{v->
+            if(Build.VERSION.SDK_INT>=30)runCatching{v.windowInsetsController?.show(WindowInsets.Type.systemBars())}
+            runCatching{wm.removeViewImmediate(v)}
+        };anchor=null;attached=false
+    }
+    private fun haptic(v:View){if(p.bool("haptics",true))v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)}
+    private fun powerSave()=(getSystemService(POWER_SERVICE) as PowerManager).isPowerSaveMode
+    private fun opacity()=p.int("edge_intensity",60).coerceIn(15,85)/100f
+    private fun rgb(channel:String)=p.int("color_"+channel,when(channel){"brightness"->0xffe8ba69.toInt();"left"->0xff79aaff.toInt();"right"->0xffb59cff.toInt();else->p.color})
+    private fun brightness()=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,128).coerceIn(1,255)
+    private fun manualBrightness()=Settings.System.canWrite(this) && Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS_MODE,0)==Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+    private fun volumeMax()=audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    private fun label(channel:String)=p.str("shortcut_"+channel+"_label",if(channel=="left")"Home" else "Recents")
+    private inner class EdgeTouch(private val channel:String):View.OnTouchListener{
+        private var downX=0f;private var downY=0f;private var lastAxis=0f;private var lastTime=0L;private var startTime=0L
+        private var start=0f;private var lastValue=-1;private var velocity=0f;private var distance=0f
+        private var cancelled=false;private var engaged=false;private var learned=0.5f
+        override fun onTouch(view:View,e:MotionEvent):Boolean{
+            val v=view as PrimaryEdgeView
+            val volume=channel=="volume";val brightness=channel=="brightness";val slider=volume||brightness
+            val axis=if(volume)-e.rawY/density else e.rawX/density
+            val at=if(volume)e.y/v.height.coerceAtLeast(1) else e.x/v.width.coerceAtLeast(1)
+            when(e.actionMasked){
+                MotionEvent.ACTION_DOWN->{
+                    if(blocked())return false
+                    handler.removeCallbacks(pulseEnd);touches++;engaged=true;cancelled=false
+                    downX=e.rawX;downY=e.rawY;startTime=e.eventTime;lastTime=e.eventTime;lastAxis=axis;velocity=0f;distance=0f
+                    learned=if(p.bool("smart_learning",true))learner.speed(channel) else 0.5f
+                    lastValue=if(volume)audio.getStreamVolume(AudioManager.STREAM_MUSIC) else if(brightness)brightness() else 0
+                    start=if(volume)lastValue.toFloat()/volumeMax() else if(brightness)lastValue/255f else 1f
+                    v.show(start,at,rgb(channel),opacity(),0f,if(slider)"" else label(channel));haptic(v);return true
+                }
+                MotionEvent.ACTION_POINTER_DOWN->{cancelled=true;v.retract();return true}
+                MotionEvent.ACTION_MOVE->{
+                    if(cancelled||!engaged)return true
+                    val dt=(e.eventTime-lastTime).coerceAtLeast(1);val dx=axis-lastAxis
+                    velocity=velocity*0.7f+abs(dx/dt)*0.3f;distance+=abs(dx);lastAxis=axis;lastTime=e.eventTime
+                    val glow=(velocity/(learned*2f+0.1f)).coerceIn(0f,1f)
+                    if(slider){
+                        val delta=if(volume)(downY-e.rawY)/density else (e.rawX-downX)/density
+                        val range=(if(volume)v.height else v.width)/density
+                        val next=(start+delta/range.coerceAtLeast(80f)).coerceIn(0f,1f)
+                        val n=if(volume)(next*volumeMax()).roundToInt() else (next*255).roundToInt().coerceAtLeast(1)
+                        if(n!=lastValue && !blocked()){
+                            if(volume){runCatching{audio.setStreamVolume(AudioManager.STREAM_MUSIC,n,0)};lastValue=audio.getStreamVolume(AudioManager.STREAM_MUSIC)}
+                            else if(manualBrightness()){runCatching{Settings.System.putInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,n)};lastValue=brightness()}
+                        }
+                        val shown=if(volume)lastValue.toFloat()/volumeMax() else lastValue/255f
+                        v.show(shown,at,rgb(channel),opacity(),glow)
+                    }else v.show(1f,at,rgb(channel),opacity(),glow,label(channel))
+                    return true
+                }
+                MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL->{
+                    if(engaged){
+                        touches=(touches-1).coerceAtLeast(0);engaged=false
+                        if(e.actionMasked==MotionEvent.ACTION_UP && !cancelled && !blocked()){
+                            if(slider && p.bool("smart_learning",true) && !powerSave() && distance>12f)
+                                learner.observe(channel,distance/(e.eventTime-startTime).coerceAtLeast(1))
+                            if(!slider && hypot(e.rawX-downX,e.rawY-downY)<dp(24f) && e.eventTime-startTime<750)runShortcut(channel)
+                        }
+                    }
+                    v.retract();return true
+                }
+            }
+            return true
         }
     }
-    private fun attach() {
-        val s=screenBounds(); val w=dp(p.int("width",18).coerceIn(8,40).toFloat()); val gap=dp(6f)
-        try {
-            art=EdgeArt(this,p).also { wm.addView(it,params(s.width,s.height,0,0,false)); views.add(it) }
-            val left=max(s.left,dp(8f)); val right=s.width-max(s.right,dp(8f)); val top=max(s.top,dp(16f)); val bottom=s.height-max(s.bottom,dp(24f))
-            if(right-left<4*w || bottom-top<4*w) { attached=true; return }
-            for(edge in Edge.values()) for(i in 0 until p.count) {
-                val z=Zone(edge,i)
-                if(!p.zoneEnabled(z) || Gesture.values().all { p.action(z,it)==Action.NONE }) continue
-                val vertical=edge==Edge.LEFT || edge==Edge.RIGHT
-                // Keep corners clear; leave all native gesture insets untouched.
-                val start=if(vertical) top+w else left+w
-                val end=if(vertical) bottom-w else right-w
-                val a=start+(end-start)*i/p.count+gap; val b=start+(end-start)*(i+1)/p.count-gap
-                if(b<=a) continue
-                val x=when(edge){ Edge.LEFT->left; Edge.RIGHT->right-w; else->a }
-                val y=when(edge){ Edge.TOP->top; Edge.BOTTOM->bottom-w; else->a }
-                val v=View(this).apply { setBackgroundColor(if(p.bool("show_zones")) 0x3865E5C7 else Color.TRANSPARENT); importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO; setOnTouchListener(ZoneTouch(z)) }
-                wm.addView(v,params(if(vertical)w else b-a,if(vertical)b-a else w,x,y,true)); views.add(v)
-            }; attached=true
-        } catch(e:Exception) { detach(); android.util.Log.w("Immersive","Overlay unavailable",e) }
+    private var torchOn=false
+    private fun runShortcut(channel:String){
+        val key=p.str("shortcut_"+channel,if(channel=="left")"HOME" else "RECENTS")
+        runCatching {
+            when(key){
+                "NONE"->Unit
+                "HOME"->performGlobalAction(GLOBAL_ACTION_HOME)
+                "BACK"->performGlobalAction(GLOBAL_ACTION_BACK)
+                "RECENTS"->performGlobalAction(GLOBAL_ACTION_RECENTS)
+                "NOTIFICATIONS"->performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                "QUICK_SETTINGS"->performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                "LOCK"->performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                "FLASHLIGHT"->{
+                    if(checkSelfPermission(android.Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED){
+                        val camera=getSystemService(CAMERA_SERVICE) as CameraManager
+                        val id=camera.cameraIdList.firstOrNull{camera.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE)==true}
+                        if(id!=null){camera.setTorchMode(id,!torchOn);torchOn=!torchOn}
+                    }
+                }
+                else->if(key.startsWith("APP:")){
+                    val c=ComponentName.unflattenFromString(key.removePrefix("APP:"))
+                    if(c!=null)startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+        }.onFailure{android.util.Log.w("Immersive","Shortcut unavailable",it)}
     }
-    private fun detach() { handler.removeCallbacks(clear); views.asReversed().forEach { runCatching { wm.removeViewImmediate(it) } }; views.clear(); art?.clearTransient(); art=null; attached=false }
-    private fun flash(x:Float,y:Float,label:String="",level:Float=-1f) { art?.touch(x,y,label,level); handler.removeCallbacks(clear); handler.postDelayed(clear, p.int("fade",180).coerceIn(80,1500).toLong()) }
-    fun notificationPulse() {
-        handler.post { if(!::p.isInitialized || (policyDecision() and OrchestrationEngine.PULSE)==0L) return@post
-            val now=SystemClock.uptimeMillis(); if(now-pulseAt<1000) return@post; pulseAt=now; art?.pulse(); handler.removeCallbacks(clear); handler.postDelayed(clear,600) }
-    }
-    private inner class ZoneTouch(private val z:Zone): View.OnTouchListener {
-        private var x=0f; private var y=0f; private var last=0f; private var time=0L; private var slider:Action?=null; private var steps=SliderSteps(12f); private var cancelled=false
-        override fun onTouch(v:View,e:MotionEvent):Boolean {
-            val vertical=z.edge==Edge.LEFT || z.edge==Edge.RIGHT
-            val axis=if(vertical) -e.rawY/density else e.rawX/density
-            val c=GestureConfig(p.int("distance",28).coerceIn(12,64).toFloat(),max(4f,ViewConfiguration.get(this@ImmersiveAccessibilityService).scaledTouchSlop/density),p.int("hold",350).coerceIn(200,1000).toLong(),p.bool("adaptive",true))
-            when(e.actionMasked) {
-                MotionEvent.ACTION_DOWN->{ x=e.rawX; y=e.rawY; last=axis; time=e.eventTime; slider=null; cancelled=false; steps=SliderSteps(p.int("slider_step",12).coerceIn(4,40).toFloat()); flash(x,y); return true }
-                MotionEvent.ACTION_POINTER_DOWN->{cancelled=true; art?.clearTransient(); return true}
-                MotionEvent.ACTION_MOVE->{ if(cancelled)return true
-                    if(slider==null) { val g=Recognizer.classify(z.edge,(e.rawX-x)/density,(e.rawY-y)/density,e.eventTime-time,c)
-                        val a=if(g==Gesture.INWARD || g==Gesture.ALONG_POSITIVE || g==Gesture.ALONG_NEGATIVE) p.action(z,g!!) else Action.NONE
-                        if(a==Action.VOLUME || a==Action.BRIGHTNESS) { slider=a; last=axis; haptic(); showSlider(a,e.rawX,e.rawY) } else flash(e.rawX,e.rawY)
-                    } else { val n=steps.feed(axis-last); last=axis; if(n!=0) adjust(slider!!,n); showSlider(slider!!,e.rawX,e.rawY) }; return true }
-                MotionEvent.ACTION_UP->{ if(!cancelled && slider==null) { val g=Recognizer.classify(z.edge,(e.rawX-x)/density,(e.rawY-y)/density,e.eventTime-time,c); if(g!=null) execute(p.action(z,g),z,g,e.rawX,e.rawY) }; slider=null; return true }
-                MotionEvent.ACTION_CANCEL->{ slider=null; cancelled=true; art?.clearTransient(); return true }
-            }; return true
+    fun notificationPulse(){
+        handler.post{
+            if(!::p.isInitialized || touches>0 || (policyDecision() and OrchestrationEngine.PULSE)==0L)return@post
+            val now=SystemClock.uptimeMillis();if(now-pulseAt<3000)return@post
+            pulseAt=now;topView?.show(0.22f,0.12f,p.int("notification_color",0xff79c8ff.toInt()),opacity()*0.55f,0.25f)
+            handler.removeCallbacks(pulseEnd);handler.postDelayed(pulseEnd,350)
         }
     }
-    private fun haptic(){ if(p.bool("haptics",true)) art?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
-    private fun showSlider(a:Action,x:Float,y:Float) {
-        if(a==Action.VOLUME) { val max=audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1); val value=audio.getStreamVolume(AudioManager.STREAM_MUSIC); flash(x,y,"MEDIA  $value / $max",value.toFloat()/max) }
-        else { val value=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,128); flash(x,y,if(Settings.System.canWrite(this)) "BRIGHTNESS  ${value*100/255}%" else "Enable brightness access in settings",value/255f) }
-    }
-    private fun adjust(a:Action,n:Int) { if(blocked()) return; runCatching { if(a==Action.VOLUME) { val stream=AudioManager.STREAM_MUSIC; val old=audio.getStreamVolume(stream); val next=(old+n).coerceIn(0,audio.getStreamMaxVolume(stream)); if(next!=old) { audio.setStreamVolume(stream,next,0); haptic() } }
-        else if(Settings.System.canWrite(this)) { val mode=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS_MODE,0); if(mode==Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) { val old=Settings.System.getInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,128); Settings.System.putInt(contentResolver,Settings.System.SCREEN_BRIGHTNESS,(old+n*8).coerceIn(1,255)) } } } }
-    private fun execute(a:Action,z:Zone,g:Gesture,x:Float,y:Float) {
-        if(a==Action.NONE || blocked())return
-        val ok=runCatching { when(a) {
-            Action.BACK->performGlobalAction(GLOBAL_ACTION_BACK); Action.HOME->performGlobalAction(GLOBAL_ACTION_HOME); Action.RECENTS->performGlobalAction(GLOBAL_ACTION_RECENTS)
-            Action.NOTIFICATIONS->performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); Action.QUICK_SETTINGS->performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS); Action.LOCK->performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN); Action.SCREENSHOT->performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
-            Action.VOLUME,Action.BRIGHTNESS->{ showSlider(a,x,y); return }
-            Action.CAMERA->{ startActivity(Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }
-            Action.SETTINGS->{ startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }
-            Action.APP->{ val flat=p.str("app_${z.key}_${g.name}"); val component=ComponentName.unflattenFromString(flat) ?: return; startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true }
-            Action.NONE->false
-        } }.getOrDefault(false)
-        if(ok) haptic(); flash(x,y,if(ok) a.name.replace('_',' ') else "Action unavailable")
-    }
-    override fun onConfigurationChanged(newConfig:Configuration){ super.onConfigurationChanged(newConfig); if(::p.isInitialized)reconcile(true) }
-    override fun onInterrupt(){ detach() }
-    override fun onUnbind(intent:Intent?):Boolean { cleanup(); return super.onUnbind(intent) }
-    override fun onDestroy(){ cleanup(); super.onDestroy() }
-    private fun cleanup(){ handler.removeCallbacksAndMessages(null); if(::p.isInitialized)p.data.unregisterOnSharedPreferenceChangeListener(prefsListener); if(registered){ runCatching{ unregisterReceiver(screen) }; registered=false }; detach(); if(current===this)current=null }
+    override fun onConfigurationChanged(c:Configuration){super.onConfigurationChanged(c);if(::p.isInitialized){detach();reconcile()}}
+    override fun onInterrupt(){detach()}
+    override fun onUnbind(i:Intent?):Boolean{cleanup();return super.onUnbind(i)}
+    override fun onDestroy(){cleanup();super.onDestroy()}
+    private fun cleanup(){handler.removeCallbacksAndMessages(null);if(::p.isInitialized)p.data.unregisterOnSharedPreferenceChangeListener(prefsListener);if(registered){runCatching{unregisterReceiver(screen)};registered=false};detach();if(current===this)current=null}
 }
