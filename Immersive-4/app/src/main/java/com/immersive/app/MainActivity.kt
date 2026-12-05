@@ -110,7 +110,7 @@ class MainActivity:Activity(){
         val active=ImmersiveAccessibilityService.current!=null && p.active
         val h=card(if(active)"Immersive is active" else "Immersive is paused","Fullscreen first. Controls appear only when you interact.")
         button(h,if(active)"Pause Immersive" else "Enable Immersive"){if(active){p.set("enabled",false);render()}else if(ImmersiveAccessibilityService.current!=null && p.bool("consent")){p.set("enabled",true);render()}else consent()}
-        toggle(h,"Fullscreen compatibility mode (experimental)","compat_fullscreen")
+        toggle(h,"Fullscreen compatibility mode (experimental)","compat_fullscreen",true)
         h.addView(text("Attempts the original overlay-based bar hiding. Android may retain native bars in other apps.",12f,muted))
         button(h,"Preview fullscreen"){fullscreenPreview()}
         val v=card("Volume · right edge","Slide up or down. Starts at your current media volume.")
@@ -125,7 +125,7 @@ class MainActivity:Activity(){
         val light=card("Adaptive lighting","Local learning adjusts light-trail response to your gesture speed. No continuous animation.")
         toggle(light,"Learn my gesture style","smart_learning",true);toggle(light,"Haptic feedback","haptics",true);slider(light,"Light intensity","edge_intensity",15,85,60)
         button(light,"Reset learned style"){getSharedPreferences("edge_learning",MODE_PRIVATE).edit().clear().apply();Toast.makeText(this,"Learning reset",Toast.LENGTH_SHORT).show()}
-        val n=card("Notifications","Optional, short top-edge pulse. Disabled by default and suppressed in battery saver.")
+        val n=card("Notifications","Optional, short top-edge pulse for non-silent notifications. Disabled by default and suppressed in battery saver.")
         toggle(n,"Notification light","notification_pulse");button(n,"Manage notification access"){AlertDialog.Builder(this).setTitle("Notification permission").setMessage("Only notification arrival and basic metadata are used for a local pulse. No message content is read, stored or transmitted.").setNegativeButton("Cancel",null).setPositiveButton("Open settings"){_,_->open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}.show()}
         color(n,"Notification colour","notification_color",0xff79c8ff.toInt())
         val privacy=card("Access and privacy","Offline. No background polling or analytics. Native Android gestures remain available.")
