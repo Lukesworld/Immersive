@@ -1,0 +1,90 @@
+package com.immersive.app
+
+import android.content.Context
+import android.graphics.*
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.View
+import android.animation.ValueAnimator
+import android.view.animation.DecelerateInterpolator
+import kotlin.math.*
+
+/** Local, bounded online estimator: no polling, training jobs or event history. */
+class EdgeLearning(context: Context) {
+    private val store=context.getSharedPreferences("edge_learning",Context.MODE_PRIVATE)
+    fun speed(channel:String):Float=store.getFloat(channel,0.5f).coerceIn(0.1f,2f)
+    fun observe(channel:String, sample:Float) {
+        if(!sample.isFinite() || sample<0.1f)return
+        val old=speed(channel)
+        store.edit().putFloat(channel,(old*0.9f+sample.coerceIn(0.1f,2f)*0.1f).coerceIn(0.1f,2f)).apply()
+    }
+}
+
+/** One small hardware-accelerated edge view. No full-display canvas, blur, or idle animation. */
+class PrimaryEdgeView(context: Context, private val vertical:Boolean, private val bottom:Boolean):View(context) {
+    private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+    private val density=resources.displayMetrics.density
+    private val power=context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    private var color=Color.WHITE
+    private var amount=0f
+    private var position=0f
+    private var strength=0f
+    private var energy=0f
+    private var label=""
+    private var animation:ValueAnimator?=null
+    private var lastDraw=0L
+    private var pending=false
+    private val drawTick=Runnable { pending=false; lastDraw=SystemClock.uptimeMillis(); invalidate() }
+    private fun frame(){
+        if(pending)return
+        val interval=if(power.isPowerSaveMode) 33L else 16L
+        pending=true
+        postDelayed(drawTick,(interval-(SystemClock.uptimeMillis()-lastDraw)).coerceAtLeast(0L))
+    }
+    fun show(value:Float, at:Float, rgb:Int, intensity:Float, speed:Float, text:String=""){
+        animation?.cancel();animation=null
+        amount=value.coerceIn(0f,1f);position=at.coerceIn(0f,1f);color=rgb
+        strength=intensity.coerceIn(0.05f,0.85f);energy=speed.coerceIn(0f,1f);label=text
+        frame()
+    }
+    fun retract(){
+        animation?.cancel()
+        if(strength<=0f)return
+        val start=strength
+        animation=ValueAnimator.ofFloat(1f,0f).apply {
+            duration=if(power.isPowerSaveMode) 80 else 120
+            interpolator=DecelerateInterpolator(2f)
+            addUpdateListener { strength=start*(it.animatedValue as Float); frame() }
+            start()
+        }
+    }
+    fun stop(){animation?.cancel();animation=null;removeCallbacks(drawTick);pending=false;strength=0f;invalidate()}
+    override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
+    override fun onDraw(c:Canvas){
+        super.onDraw(c)
+        if(strength<=0.001f)return
+        val a=(255*strength*(if(power.isPowerSaveMode)0.5f else 1f)).toInt().coerceIn(0,255)
+        val w=width.toFloat();val h=height.toFloat();val thickness=(2f+energy*2f)*density
+        paint.shader=null;paint.color=color;paint.alpha=a
+        if(bottom){
+            val rise=(h*strength*1.5f).coerceIn(thickness,h)
+            c.drawRoundRect(0f,h-rise,w,h,8*density,8*density,paint)
+            if(label.isNotEmpty() && rise>13*density){
+                paint.color=Color.BLACK;paint.alpha=a;paint.textSize=11*density;paint.textAlign=Paint.Align.CENTER
+                c.drawText(label,w/2,(h-rise/2+4*density).coerceAtMost(h-2*density),paint)
+            }
+        } else {
+            val trail=(18f+energy*30f)*density
+            if(vertical){
+                val y=h*(1f-amount)
+                c.drawRoundRect(w-thickness,y,w,h,thickness,thickness,paint)
+                paint.alpha=a/3; c.drawRoundRect(w-3*thickness,(position*h-trail).coerceAtLeast(0f),w,(position*h+trail).coerceAtMost(h),thickness,thickness,paint)
+            } else {
+                val x=w*amount
+                c.drawRoundRect(0f,0f,x,thickness,thickness,thickness,paint)
+                paint.alpha=a/3;c.drawRoundRect((position*w-trail).coerceAtLeast(0f),0f,(position*w+trail).coerceAtMost(w),3*thickness,thickness,thickness,paint)
+            }
+        }
+        paint.alpha=255
+    }
+}
