@@ -18,8 +18,8 @@ class MainActivity:Activity(){
     private lateinit var p:Prefs
     private lateinit var root:LinearLayout
     private val expandedSections=mutableSetOf<String>()
-    private val bg=0xff0b1414.toInt();private val panel=0xff142323.toInt()
-    private val fg=0xffedf5f4.toInt();private val muted=0xffa7b9b5.toInt();private val accent=0xff35d2a0.toInt()
+    private val bg get()=getColor(R.color.brand_base);private val panel get()=getColor(R.color.brand_surface)
+    private val fg get()=getColor(R.color.brand_text);private val muted get()=getColor(R.color.brand_muted);private val accent get()=getColor(R.color.brand_accent)
     private fun dp(v:Int)=(v*resources.displayMetrics.density).roundToInt()
     override fun onCreate(b:Bundle?){super.onCreate(b);p=Prefs(this);render()}
     override fun onResume(){super.onResume();if(::p.isInitialized)render()}
@@ -63,7 +63,7 @@ class MainActivity:Activity(){
         }
     }
     private fun button(parent:LinearLayout,label:String,action:()->Unit){
-        parent.addView(Button(this).apply{text=label;isAllCaps=false;setTextColor(fg);backgroundTintList=ColorStateList.valueOf(0xff314550.toInt());minHeight=dp(48);setOnClickListener{action()}},LinearLayout.LayoutParams(-1,-2))
+        parent.addView(Button(this).apply{text=label;isAllCaps=false;setTextColor(fg);backgroundTintList=ColorStateList.valueOf(getColor(R.color.brand_outline));minHeight=dp(48);setOnClickListener{action()}},LinearLayout.LayoutParams(-1,-2))
     }
     private fun toggle(parent:LinearLayout,label:String,key:String,default:Boolean=false){
         parent.addView(Switch(this).apply{text=label;setTextColor(fg);minHeight=dp(48);isChecked=p.bool(key,default);setOnCheckedChangeListener{_,v->p.set(key,v)}})
@@ -88,7 +88,7 @@ class MainActivity:Activity(){
             }.show()
     }
     private fun color(parent:LinearLayout,label:String,key:String,initial:Int){
-        val b=Button(this).apply{text=label+"  ·  "+String.format("#%06X",p.int(key,initial) and 0xffffff);isAllCaps=false;setTextColor(fg);backgroundTintList=ColorStateList.valueOf(0xff314550.toInt());minHeight=dp(48)}
+        val b=Button(this).apply{text=label+"  ·  "+String.format("#%06X",p.int(key,initial) and 0xffffff);isAllCaps=false;setTextColor(fg);backgroundTintList=ColorStateList.valueOf(getColor(R.color.brand_outline));minHeight=dp(48)}
         parent.addView(b)
         b.setOnClickListener{
             val content=column();content.setPadding(dp(16),dp(8),dp(16),dp(8))
@@ -161,9 +161,14 @@ class MainActivity:Activity(){
             else{@Suppress("DEPRECATION") v.setPadding(dp(16),dp(12)+i.systemWindowInsetTop,dp(16),dp(12)+i.systemWindowInsetBottom)}
             i
         };root.requestApplyInsets()
-        root.addView(text("IMMERSIVE",30f,accent,true));root.addView(text("Your screen. Your edges.",15f,muted))
+        val brand=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(0,dp(10),0,dp(18))}
+        brand.addView(ImageView(this).apply{setImageResource(R.drawable.mark);contentDescription=null},LinearLayout.LayoutParams(dp(64),dp(64)))
+        val heading=column().apply{setPadding(dp(12),0,0,0)}
+        heading.addView(text("Immersive",28f,fg,true));heading.addView(text("Your screen. Uninterrupted.",14f,muted))
+        brand.addView(heading,LinearLayout.LayoutParams(0,-2,1f));root.addView(brand)
         val active=ImmersiveAccessibilityService.current!=null && p.active
         val h=card(if(active)"Immersive is active" else "Immersive is paused","Fullscreen first. Controls appear only when you interact.")
+        h.background=getDrawable(R.drawable.brand_hero)
         button(h,if(active)"Pause Immersive" else "Enable Immersive"){if(active){p.set("enabled",false);render()}else if(ImmersiveAccessibilityService.current!=null && p.bool("consent")){p.set("enabled",true);render()}else consent()}
         modePicker(h)
         button(h,"Try independent bars"){fullscreenPreview()}
