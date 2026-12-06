@@ -13,7 +13,7 @@ class Prefs(context: Context) {
     fun set(k:String,v:String) { data.edit().putString(k,v).apply() }
     val active get() = bool("consent") && bool("enabled")
     val count get() = int("segments",3).coerceIn(1,8)
-    val color get() = int("color",Color.rgb(101,229,199))
+    val color get() = int("color",Color.rgb(53,210,160))
     fun zoneEnabled(z:Zone) = bool("zone_${z.key}", z.edge == Edge.LEFT || z.edge == Edge.RIGHT)
     fun action(z:Zone,g:Gesture):Action {
         val fallback = if(g == Gesture.INWARD) when(z.edge) { Edge.LEFT -> Action.BACK; Edge.RIGHT -> Action.VOLUME; Edge.TOP -> Action.NOTIFICATIONS; Edge.BOTTOM -> Action.HOME } else Action.NONE
