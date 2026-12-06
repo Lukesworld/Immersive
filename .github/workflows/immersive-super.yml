@@ -1,8 +1,8 @@
-name: Immersive 5.3 Brand Kotlin-Go APK
+name: Immersive 5.3 Corrected Brand APK
 
 on:
   push:
-    branches: [immersive-5.3-brand]
+    branches: [immersive-5.3-precise-brand]
     paths:
       - 'Immersive-4/**'
       - '.github/workflows/immersive-super.yml'
@@ -41,13 +41,13 @@ jobs:
         run: bash Immersive-4/scripts/build-super.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: Immersive-5.3-Brand-APK
+          name: Immersive-5.3-Corrected-APK
           path: Immersive-4/build/super/Immersive-Super-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Immersive-5.3-Brand-diagnostics
+          name: Immersive-5.3-Corrected-diagnostics
           path: |
             Immersive-4/build/super/*.txt
             Immersive-4/build/super/build.log
