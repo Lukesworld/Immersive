@@ -1,8 +1,8 @@
-name: Immersive 5.2 Interaction Kotlin-Go APK
+name: Immersive 5.3 Brand Kotlin-Go APK
 
 on:
   push:
-    branches: [immersive-5.2-interaction]
+    branches: [immersive-5.3-brand]
     paths:
       - 'Immersive-4/**'
       - '.github/workflows/immersive-super.yml'
@@ -27,19 +27,27 @@ jobs:
         with:
           go-version: '1.25.x'
           cache: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cache/immersive
+          key: immersive-gradle-${{ runner.os }}-${{ hashFiles('Immersive-4/**/*.gradle.kts', 'Immersive-4/gradle.properties') }}
+          restore-keys: immersive-gradle-${{ runner.os }}-
       - name: Compile and verify combined APK
         env:
           ACCEPT_ANDROID_LICENSES: '1'
         run: bash Immersive-4/scripts/build-super.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: Immersive-5.2-Interaction-APK
+          name: Immersive-5.3-Brand-APK
           path: Immersive-4/build/super/Immersive-Super-debug.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Immersive-5.2-Interaction-diagnostics
+          name: Immersive-5.3-Brand-diagnostics
           path: |
             Immersive-4/build/super/*.txt
             Immersive-4/build/super/build.log
