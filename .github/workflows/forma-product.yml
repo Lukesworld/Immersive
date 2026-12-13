@@ -32,7 +32,7 @@ jobs:
         working-directory: forma/product
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
-          sha256sum app/build/outputs/apk/debug/app-debug.apk
+          (cd app/build/outputs/apk/debug && sha256sum app-debug.apk > SHA256SUMS)
       - name: Package verified build dependency cache
         run: |
           cache="$GRADLE_USER_HOME/caches"
@@ -60,6 +60,18 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash forma/product/tools/smoke-layout.sh
+      - name: Confirm tested APK is byte-for-byte the signed artifact
+        working-directory: forma/product/app/build/outputs/apk/debug
+        run: sha256sum -c SHA256SUMS
+      - name: Archive emulator-tested APK only after the device checks pass
+        uses: actions/upload-artifact@v4
+        with:
+          name: forma-emulator-tested-internal-apk
+          path: |
+            forma/product/app/build/outputs/apk/debug/app-debug.apk
+            forma/product/app/build/outputs/apk/debug/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
