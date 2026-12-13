@@ -10,6 +10,7 @@ on:
       - '.github/workflows/forma-integrated.yml'
 permissions:
   contents: read
+  actions: read
 jobs:
   integrated:
     runs-on: ubuntu-24.04
@@ -25,10 +26,36 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: 'platforms;android-35 build-tools;35.0.0'
-      - name: Verify original, compile Kotlin and run source checks
+      - name: Download dependency snapshot from the passing Forma Kotlin run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: forma-offline-dependencies
+          run-id: '49168505682'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/forma-dependencies
+      - name: Verify and install only the Gradle module cache
+        run: |
+          set -euo pipefail
+          g="$RUNNER_TEMP/forma-gradle-home"
+          mkdir -p "$g/caches"
+          cd "$RUNNER_TEMP/forma-dependencies"
+          sha256sum -c forma-gradle-modules.sha256
+          python3 - "$g/caches" <<'PY'
+          import sys, tarfile
+          from pathlib import PurePosixPath
+          def accept(entry, dst):
+              p = PurePosixPath(entry.name)
+              if not p.parts or p.parts[0] != 'modules-2' or '..' in p.parts or not (entry.isdir() or entry.isfile()):
+                  raise ValueError('Unexpected file in dependency snapshot')
+              return tarfile.data_filter(entry, dst)
+          with tarfile.open('forma-gradle-modules.tgz') as t:
+              t.extractall(sys.argv[1], filter=accept)
+          PY
+          echo "GRADLE_USER_HOME=$g" >> "$GITHUB_ENV"
+      - name: Verify original, compile Kotlin and run source checks offline
         run: |
           (cd forma/baseline && sha256sum -c SHA256SUMS)
-          (cd forma/product && bash gradlew --no-daemon :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug)
+          (cd forma/product && bash gradlew --offline --no-daemon :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug)
       - name: Build and audit an additive original-based APK
         run: |
           curl --fail --location --max-time 45 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o "$RUNNER_TEMP/apktool.jar"
