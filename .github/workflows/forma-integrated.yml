@@ -1,0 +1,67 @@
+name: Forma original-based integration
+on:
+  push:
+    branches: [forma-launcher]
+    paths:
+      - 'forma/product/app/**'
+      - 'forma/product/tools/*original*'
+      - 'forma/product/tools/*entry*'
+      - 'forma/product/tools/*integrated*'
+      - '.github/workflows/forma-integrated.yml'
+permissions:
+  contents: read
+jobs:
+  integrated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+      - name: Verify original, compile Kotlin and run source checks
+        run: |
+          (cd forma/baseline && sha256sum -c SHA256SUMS)
+          (cd forma/product && bash gradlew --no-daemon :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug)
+      - name: Build and audit an additive original-based APK
+        run: |
+          curl --fail --location --max-time 45 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o "$RUNNER_TEMP/apktool.jar"
+          echo "APKTOOL_JAR=$RUNNER_TEMP/apktool.jar" >> "$GITHUB_ENV"
+          APKTOOL_JAR="$RUNNER_TEMP/apktool.jar" FORMA_CLASSES="$PWD/forma/product/app/build/tmp/kotlin-classes/debug" bash forma/product/tools/build-on-original.sh
+      - name: Enable standard KVM on the disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install exact APK and open both original Home and Forma Next
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash forma/product/tools/smoke-integrated.sh
+      - name: Archive same-file tested internal candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: forma-original-based-emulator-tested
+          path: |
+            forma/product/out-integrated/forma-integrated-test.apk
+            forma/product/out-integrated/SHA256SUMS
+            forma/product/out-integrated/signer.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve runtime diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: forma-original-based-runtime
+          path: forma/product/out-integrated/runtime/
+          if-no-files-found: warn
