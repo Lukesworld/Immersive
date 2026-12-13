@@ -28,7 +28,7 @@ tap_text() {
     if point=$(python3 - "$out/current.xml" "$1" <<'PY'
 import re,sys,xml.etree.ElementTree as ET
 for n in ET.parse(sys.argv[1]).iter('node'):
-    if n.get('text') == sys.argv[2]:
+    if n.get('text','').casefold() == sys.argv[2].casefold():
         x,y,z,w = map(int,re.findall(r'\d+',n.get('bounds')))
         print((x+z)//2,(y+w)//2)
         break

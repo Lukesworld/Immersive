@@ -2,7 +2,7 @@
     <queries>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
     </queries>
-    <application android:label="Forma Internal" android:allowBackup="false"
+    <application android:enableOnBackInvokedCallback="false" android:label="Forma Internal" android:allowBackup="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".FormaActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter>

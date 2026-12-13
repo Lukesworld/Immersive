@@ -31,6 +31,20 @@ jobs:
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
           sha256sum app/build/outputs/apk/debug/app-debug.apk
+      - name: Prepare disposable KVM runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exercise layouts, persistence, undo and search on Android 15
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash forma/product/tools/smoke-layout.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -38,4 +52,5 @@ jobs:
           path: |
             forma/product/app/build/reports/tests/
             forma/product/app/build/reports/lint-results-debug.*
+            forma/product/app/build/reports/emulator/
           if-no-files-found: warn
