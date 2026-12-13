@@ -4,16 +4,19 @@ on:
   push:
     branches: [forma-launcher]
     paths:
+      - '.github/workflows/forma-baseline.yml'
       - 'forma/baseline/original.apk'
       - 'forma/baseline/parts/**'
 permissions:
-  contents: write
+  contents: read
 jobs:
   baseline:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,17 +26,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = "refs/heads/forma-launcher"
+          mkdir -p /tmp/forma-framework
           if [ ! -f forma/baseline/original.apk ]; then
             test -d forma/baseline/parts
             cat forma/baseline/parts/part-* > forma/baseline/original.apk
             (cd forma/baseline && sha256sum -c SHA256SUMS)
             unzip -tq forma/baseline/original.apk
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add forma/baseline/original.apk
-            git rm -r forma/baseline/parts
-            git commit -m "Reassemble verified original launcher APK"
-            git push origin HEAD:refs/heads/forma-launcher
           fi
       - name: Verify original APK
         shell: bash
@@ -52,12 +50,16 @@ jobs:
           with open('forma-out/dex-hashes.json','w') as f:
               json.dump(dex,f,indent=2)
           PY
+      - name: Set up Android SDK and Build Tools 35
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'build-tools;35.0.0'
       - name: Install recovery tools
         shell: bash
         run: |
           set -euo pipefail
           curl --fail --location --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o /tmp/apktool.jar
-          sdkmanager 'build-tools;35.0.0'
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
           java -jar /tmp/apktool.jar --version
       - name: Recover manifest, resources and executable structure
         shell: bash
@@ -66,13 +68,13 @@ jobs:
           BT="$ANDROID_HOME/build-tools/35.0.0"
           "$BT/apksigner" verify --verbose --print-certs forma/baseline/original.apk | tee forma-out/original-signature.txt
           "$BT/aapt" dump badging forma/baseline/original.apk > forma-out/original-badging.txt
-          java -jar /tmp/apktool.jar d -f forma/baseline/original.apk -o forma-out/recovered
+          java -jar /tmp/apktool.jar d -p /tmp/forma-framework -f forma/baseline/original.apk -o forma-out/recovered
       - name: Rebuild without changing DEX code
         shell: bash
         run: |
           set -euo pipefail
-          java -jar /tmp/apktool.jar d -f -s forma/baseline/original.apk -o /tmp/forma-roundtrip
-          java -jar /tmp/apktool.jar b /tmp/forma-roundtrip -o /tmp/forma-unsigned.apk
+          java -jar /tmp/apktool.jar d -p /tmp/forma-framework -f -s forma/baseline/original.apk -o /tmp/forma-roundtrip
+          java -jar /tmp/apktool.jar b -p /tmp/forma-framework /tmp/forma-roundtrip -o /tmp/forma-unsigned.apk
           BT="$ANDROID_HOME/build-tools/35.0.0"
           "$BT/zipalign" -f -p 4 /tmp/forma-unsigned.apk /tmp/forma-aligned.apk
           keytool -genkeypair -keystore /tmp/forma-ci.jks -alias forma-ci -storepass android -keypass android -dname 'CN=Forma CI Test' -keyalg RSA -keysize 2048 -validity 365
