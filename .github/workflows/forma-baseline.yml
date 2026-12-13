@@ -1,6 +1,10 @@
 name: Forma baseline recovery
 on:
   workflow_dispatch:
+  push:
+    branches: [forma-launcher]
+    paths:
+      - 'forma/baseline/original.apk'
 permissions:
   contents: read
 jobs:
