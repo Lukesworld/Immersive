@@ -28,6 +28,61 @@ public final class HomeActivity extends Activity {
     private final BrowserAdapter adapter = new BrowserAdapter();
     private static final String[] MODES = {"Everyday", "Focus"};
     private int mode;
+    private static final int DIM = 1, AWAKE = 2;
+    private String modeKey(String name) { return name + "." + mode; }
+    private int controls() { return getPreferences(MODE_PRIVATE).getInt(modeKey("profile.controls"), 0) & 3; }
+
+    private void applyWindowControls() {
+        int rules = controls();
+        android.view.WindowManager.LayoutParams params = getWindow().getAttributes();
+        params.screenBrightness = (rules & DIM) != 0 ? 0.30f : -1.0f;
+        getWindow().setAttributes(params);
+        if ((rules & AWAKE) != 0) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private String capabilityStatus() {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        boolean saver = power != null && power.isPowerSaveMode();
+        boolean home;
+        if (Build.VERSION.SDK_INT >= 29) {
+            android.app.role.RoleManager roles = getSystemService(android.app.role.RoleManager.class);
+            home = roles != null && roles.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME)
+                    && roles.isRoleHeld(android.app.role.RoleManager.ROLE_HOME);
+        } else {
+            ResolveInfo info = pm.resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0);
+            home = info != null && info.activityInfo != null && getPackageName().equals(info.activityInfo.packageName);
+        }
+        return "Default Home: " + (home ? "Forma" : "another app or not selected") +
+                "\nBattery Saver: " + (saver ? "on" : "off") +
+                "\nSystem controls: Android settings shortcuts only. No admin access requested.";
+    }
+
+    private void editControls() {
+        final int before = controls();
+        final boolean[] choices = {(before & DIM) != 0, (before & AWAKE) != 0};
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            .setTitle(MODES[mode] + " · Home-only controls")
+            .setMultiChoiceItems(new String[]{"Dim Forma to 30%", "Keep display awake in Forma"}, choices,
+                (d, index, checked) -> choices[index] = checked)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply to this layout", (d, i) -> {
+                int after = (choices[0] ? DIM : 0) | (choices[1] ? AWAKE : 0);
+                if (after == before) return;
+                getPreferences(MODE_PRIVATE).edit().putInt(modeKey("profile.previous"), before)
+                    .putInt(modeKey("profile.controls"), after).apply();
+                applyWindowControls(); showHome();
+            });
+        if (getPreferences(MODE_PRIVATE).contains(modeKey("profile.previous"))) {
+            dialog.setNeutralButton("Undo last change", (d, i) -> {
+                int previous = getPreferences(MODE_PRIVATE).getInt(modeKey("profile.previous"), 0) & 3;
+                getPreferences(MODE_PRIVATE).edit().remove(modeKey("profile.previous"))
+                    .putInt(modeKey("profile.controls"), previous).apply();
+                applyWindowControls(); showHome();
+            });
+        }
+        dialog.show();
+    }
     private PackageManager pm;
     private LinearLayout root, dock;
     private EditText search;
@@ -61,6 +116,7 @@ public final class HomeActivity extends Activity {
         else registerReceiver(packages, f);
         if (state != null && state.getBoolean("drawer")) showDrawer(state.getString("query", ""), false);
         else showHome();
+        applyWindowControls();
         refresh();
     }
 
@@ -131,13 +187,19 @@ public final class HomeActivity extends Activity {
             .setSingleChoiceItems(MODES, mode, (dialog, index) -> {
                 dialog.dismiss(); mode = index;
                 getPreferences(MODE_PRIVATE).edit().putInt("mode", mode).apply();
-                loadPins(); showHome();
+                loadPins(); applyWindowControls(); showHome();
             }).setNegativeButton("Cancel", null).show();
     }
 
     private void controlCentre() {
         new AlertDialog.Builder(this).setTitle("Control centre")
-            .setItems(new String[]{"Display & brightness", "Sound & vibration", "Wi-Fi", "Accessibility settings", "Change default Home"}, (d,i) -> {
+            .setItems(new String[]{"Configure this layout", "What Forma can control", "Display & brightness", "Sound & vibration", "Wi-Fi", "Accessibility settings", "Change default Home"}, (d,i) -> {
+                if (i == 0) { editControls(); return; }
+                if (i == 1) {
+                    new AlertDialog.Builder(this).setTitle("Capability status").setMessage(capabilityStatus())
+                        .setPositiveButton("Done", null).show(); return;
+                }
+                i -= 2;
                 if (i == 0) safeStart(new Intent(Settings.ACTION_DISPLAY_SETTINGS));
                 else if (i == 1) safeStart(new Intent(Settings.ACTION_SOUND_SETTINGS));
                 else if (i == 2) safeStart(new Intent(Settings.ACTION_WIFI_SETTINGS));
@@ -216,6 +278,9 @@ public final class HomeActivity extends Activity {
         heading.setAccessibilityHeading(true); margin(heading, 12);
         TextView date = label(DateFormat.getMediumDateFormat(this).format(new Date()), 16, MUTED);
         margin(date, 2);
+        String profile = ((controls() & DIM) != 0 ? "Dim home" : "System brightness") + "  ·  " +
+                        ((controls() & AWAKE) != 0 ? "Stay awake on Home" : "System screen timeout");
+        margin(label(profile, 14, MUTED), 12);
         View spacer = new View(this);
         spacer.setMinimumHeight(dp(22));
         root.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));

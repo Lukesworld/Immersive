@@ -24,7 +24,7 @@ jobs:
       - run: bash forma/prototype/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: forma-prototype-0.1
+          name: forma-prototype-0.2
           path: |
             forma/prototype/out/forma-prototype.apk
             forma/prototype/out/signature.txt

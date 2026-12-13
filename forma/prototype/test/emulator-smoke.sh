@@ -20,3 +20,37 @@ grep -F 'Layout: Everyday' "$out/home.xml"
 grep -F 'Control centre' "$out/home.xml"
 adb exec-out screencap -p > "$out/home.png"
 adb shell pm path "$base" | grep '^package:'
+tap_text() {
+  local point
+  for _ in 1 2 3; do
+    adb shell uiautomator dump /sdcard/forma.xml > /dev/null
+    adb exec-out cat /sdcard/forma.xml > "$out/current.xml"
+    if point=$(python3 - "$out/current.xml" "$1" <<'PY'
+import re,sys,xml.etree.ElementTree as ET
+for n in ET.parse(sys.argv[1]).iter('node'):
+    if n.get('text') == sys.argv[2]:
+        x,y,z,w = map(int,re.findall(r'\d+',n.get('bounds')))
+        print((x+z)//2,(y+w)//2)
+        break
+else: raise SystemExit(1)
+PY
+    ); then
+      adb shell input tap $point
+      return 0
+    fi
+  done
+  echo "Could not find: $1" >&2; return 1
+}
+tap_text 'Control centre'
+tap_text 'Configure this layout'
+tap_text 'Dim Forma to 30%'
+tap_text 'Apply to this layout'
+adb shell uiautomator dump /sdcard/forma.xml > /dev/null
+adb exec-out cat /sdcard/forma.xml > "$out/dim.xml"
+grep -Fq 'Dim home' "$out/dim.xml"
+tap_text 'Control centre'
+tap_text 'Configure this layout'
+tap_text 'Undo last change'
+adb shell uiautomator dump /sdcard/forma.xml > /dev/null
+adb exec-out cat /sdcard/forma.xml > "$out/restored.xml"
+grep -Fq 'System brightness' "$out/restored.xml"
