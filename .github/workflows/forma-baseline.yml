@@ -1,0 +1,75 @@
+name: Forma baseline recovery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify original APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f forma/baseline/original.apk || { echo "::error::Original APK missing. See forma/README.md"; exit 1; }
+          echo "a4f6168e018e4237a51bbb8f3ee690dc161fb2dfca3ba83d4f98c5231a2f0eba  forma/baseline/original.apk" | sha256sum -c -
+          unzip -tq forma/baseline/original.apk
+          mkdir -p forma-out
+          python3 - <<'PY'
+          import zipfile, hashlib, json
+          with zipfile.ZipFile('forma/baseline/original.apk') as z:
+              assert len(z.namelist()) == 566
+              dex = {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n.endswith('.dex')}
+              assert len(dex) == 11
+          with open('forma-out/dex-hashes.json','w') as f:
+              json.dump(dex,f,indent=2)
+          PY
+      - name: Install recovery tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar -o /tmp/apktool.jar
+          sdkmanager 'build-tools;35.0.0'
+          java -jar /tmp/apktool.jar --version
+      - name: Recover manifest, resources and executable structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/apksigner" verify --verbose --print-certs forma/baseline/original.apk | tee forma-out/original-signature.txt
+          "$BT/aapt" dump badging forma/baseline/original.apk > forma-out/original-badging.txt
+          java -jar /tmp/apktool.jar d -f forma/baseline/original.apk -o forma-out/recovered
+      - name: Rebuild without changing DEX code
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -jar /tmp/apktool.jar d -f -s forma/baseline/original.apk -o /tmp/forma-roundtrip
+          java -jar /tmp/apktool.jar b /tmp/forma-roundtrip -o /tmp/forma-unsigned.apk
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/zipalign" -f -p 4 /tmp/forma-unsigned.apk /tmp/forma-aligned.apk
+          keytool -genkeypair -keystore /tmp/forma-ci.jks -alias forma-ci -storepass android -keypass android -dname 'CN=Forma CI Test' -keyalg RSA -keysize 2048 -validity 365
+          "$BT/apksigner" sign --ks /tmp/forma-ci.jks --ks-key-alias forma-ci --ks-pass pass:android --key-pass pass:android --out forma-out/forma-roundtrip-test.apk /tmp/forma-aligned.apk
+          "$BT/apksigner" verify --verbose forma-out/forma-roundtrip-test.apk
+          python3 - <<'PY'
+          import json, zipfile, hashlib
+          with open('forma-out/dex-hashes.json') as f:
+              expected=json.load(f)
+          with zipfile.ZipFile('forma-out/forma-roundtrip-test.apk') as z:
+              actual={n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n.endswith('.dex')}
+          assert actual == expected, 'DEX regression detected'
+          print('All 11 DEX files preserved exactly')
+          PY
+      - name: Upload recovery evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: forma-baseline-recovery
+          path: forma-out/
+          if-no-files-found: warn
+          retention-days: 7
