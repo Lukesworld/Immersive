@@ -10,9 +10,9 @@ jobs:
   internal:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
-      GRADLE_USER_HOME: ${{ runner.temp }}/forma-gradle
     steps:
+      - name: Isolate Gradle dependency cache
+        run: echo "GRADLE_USER_HOME=$RUNNER_TEMP/forma-gradle" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
