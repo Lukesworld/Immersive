@@ -1,0 +1,41 @@
+name: Forma Kotlin engineering
+on:
+  workflow_dispatch:
+  push:
+    branches: [forma-launcher]
+    paths: ['forma/product/**', '.github/workflows/forma-product.yml']
+permissions:
+  contents: read
+jobs:
+  internal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+      - name: Confirm original is unchanged
+        run: (cd forma/baseline && sha256sum -c SHA256SUMS)
+      - name: Build Kotlin, test and lint
+        working-directory: forma/product
+        run: bash gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+      - name: Verify internal debug APK signature
+        working-directory: forma/product
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: forma-product-internal-evidence
+          path: |
+            forma/product/app/build/reports/tests/
+            forma/product/app/build/reports/lint-results-debug.*
+          if-no-files-found: warn
