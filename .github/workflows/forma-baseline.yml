@@ -89,6 +89,35 @@ jobs:
           assert actual == expected, 'DEX regression detected'
           print('All 11 DEX files preserved exactly')
           PY
+
+      - name: Gate rebuild on manifest, resource IDs and native payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=forma/baseline/original.apk
+          CANDIDATE=forma-out/forma-roundtrip-test.apk
+          AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          java -jar /tmp/apktool.jar d -p /tmp/forma-framework -s "$CANDIDATE" -o /tmp/forma-candidate
+          diff -u forma-out/recovered/AndroidManifest.xml /tmp/forma-candidate/AndroidManifest.xml
+          for apk in "$BASE" "$CANDIDATE"; do
+            "$AAPT2" dump resources "$apk" | awk '/^    resource 0x/ { print $2, $3 }' | LC_ALL=C sort > "forma-out/$(basename "$apk").resource-ids.txt"
+          done
+          test -s forma-out/original.apk.resource-ids.txt
+          diff -u forma-out/original.apk.resource-ids.txt forma-out/forma-roundtrip-test.apk.resource-ids.txt
+          python3 - <<'PY'
+          from hashlib import sha256
+          from zipfile import ZipFile
+          def payloads(path):
+              with ZipFile(path) as apk:
+                  assert apk.testzip() is None, f'Corrupt archive: {path}'
+                  return {n: sha256(apk.read(n)).hexdigest() for n in apk.namelist()
+                          if n.startswith(('lib/', 'assets/')) and not n.endswith('/')}
+          original = payloads('forma/baseline/original.apk')
+          rebuilt = payloads('forma-out/forma-roundtrip-test.apk')
+          assert rebuilt == original, 'Native libraries or packaged assets changed'
+          print(f'Manifest and resource IDs preserved; {len(original)} packaged native/asset files match')
+          PY
+
       - name: Upload recovery evidence
         if: always()
         uses: actions/upload-artifact@v4
