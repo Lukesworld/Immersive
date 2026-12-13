@@ -10,6 +10,8 @@ jobs:
   internal:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      GRADLE_USER_HOME: ${{ runner.temp }}/forma-gradle
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +33,19 @@ jobs:
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
           sha256sum app/build/outputs/apk/debug/app-debug.apk
+      - name: Package verified build dependency cache
+        run: |
+          cache="$GRADLE_USER_HOME/caches"
+          tar --exclude='*.lock' --exclude='gc.properties' -czf "$RUNNER_TEMP/forma-gradle-modules.tgz" -C "$cache" modules-2
+          (cd "$RUNNER_TEMP" && sha256sum forma-gradle-modules.tgz > forma-gradle-modules.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forma-offline-dependencies
+          path: |
+            ${{ runner.temp }}/forma-gradle-modules.tgz
+            ${{ runner.temp }}/forma-gradle-modules.sha256
+          retention-days: 3
+          compression-level: 0
       - name: Prepare disposable KVM runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
